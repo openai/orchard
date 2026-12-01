@@ -2,11 +2,15 @@ package get
 
 import (
 	"fmt"
+	"maps"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/cirruslabs/orchard/internal/structpath"
 	"github.com/cirruslabs/orchard/pkg/client"
+	v1 "github.com/cirruslabs/orchard/pkg/resource/v1"
 	"github.com/dustin/go-humanize"
 	"github.com/gosuri/uitable"
 	"github.com/samber/lo"
@@ -14,17 +18,21 @@ import (
 )
 
 func newGetWorkerCommand() *cobra.Command {
+	var showUsage bool
 	command := &cobra.Command{
 		Use:   "worker NAME",
 		Short: "Retrieve a worker and it's fields",
-		RunE:  runGetWorker,
-		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runGetWorker(cmd, args, showUsage)
+		},
+		Args: cobra.ExactArgs(1),
 	}
+	command.Flags().BoolVar(&showUsage, "show-usage", false, "show advertised, reserved and available resources")
 
 	return command
 }
 
-func runGetWorker(cmd *cobra.Command, args []string) error {
+func runGetWorker(cmd *cobra.Command, args []string, showUsage bool) error {
 	name := args[0]
 
 	client, err := client.New()
@@ -53,9 +61,8 @@ func runGetWorker(cmd *cobra.Command, args []string) error {
 				ErrGetFailed, strings.Join(path, "/"))
 		}
 
-		fmt.Println(result)
-
-		return nil
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), result)
+		return err
 	}
 
 	table := uitable.New()
@@ -74,17 +81,50 @@ func runGetWorker(cmd *cobra.Command, args []string) error {
 	table.AddRow("Default CPU", worker.DefaultCPU)
 	table.AddRow("Default memory", worker.DefaultCPU)
 
-	resourcesInfo := strings.Join(lo.MapToSlice(worker.Resources, func(key string, value uint64) string {
-		return fmt.Sprintf("%s: %d", key, value)
-	}), "\n")
-	table.AddRow("Resources", nonEmptyOrNone(resourcesInfo))
+	if !showUsage {
+		resourcesInfo := strings.Join(lo.MapToSlice(worker.Resources, func(key string, value uint64) string {
+			return fmt.Sprintf("%s: %d", key, value)
+		}), "\n")
+		table.AddRow("Resources", nonEmptyOrNone(resourcesInfo))
+	}
 
 	labelsInfo := strings.Join(lo.MapToSlice(worker.Labels, func(key string, value string) string {
 		return fmt.Sprintf("%s: %s", key, value)
 	}), "\n")
 	table.AddRow("Labels", nonEmptyOrNone(labelsInfo))
 
-	fmt.Println(table)
+	if showUsage {
+		vms, err := client.VMs().FindForWorker(cmd.Context(), worker.Name)
+		if err != nil {
+			return err
+		}
 
-	return nil
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\n\n%s\n", table, workerResourceUsage(worker.Resources, vms))
+		return err
+	}
+
+	_, err = fmt.Fprintln(cmd.OutOrStdout(), table)
+	return err
+}
+
+func workerResourceUsage(advertised v1.Resources, vms []v1.VM) *uitable.Table {
+	reserved := v1.Resources{}
+	for _, vm := range vms {
+		if vm.IsScheduled() {
+			reserved.Add(vm.Resources)
+		}
+	}
+
+	available := advertised.Subtracted(reserved)
+	table := uitable.New()
+	table.AddRow("Resource", "Advertised", "Reserved", "Available")
+	for _, name := range slices.Sorted(maps.Keys(available)) {
+		displayName := strconv.Quote(name)
+		// Keep delimiters when table padding could hide the name or its outer spaces.
+		if name != "" && strings.TrimSpace(name) == name {
+			displayName = displayName[1 : len(displayName)-1]
+		}
+		table.AddRow(displayName, advertised[name], reserved[name], available[name])
+	}
+	return table
 }
