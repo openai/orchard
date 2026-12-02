@@ -219,9 +219,16 @@ func (localNetworkHelper *LocalNetworkHelper) handleRequests() {
 func (localNetworkHelper *LocalNetworkHelper) handleResponses() {
 	buf := make([]byte, responseBufferSize)
 	oob := make([]byte, responseBufferSize)
+	var pending []byte
+	var pendingRights []int
+	defer func() {
+		for _, fd := range pendingRights {
+			_ = unix.Close(fd)
+		}
+	}()
 
 	for {
-		n, oobn, _, _, err := localNetworkHelper.unixConn.ReadMsgUnix(buf, oob)
+		n, oobn, flags, _, err := localNetworkHelper.unixConn.ReadMsgUnix(buf, oob)
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
 				return
@@ -233,15 +240,56 @@ func (localNetworkHelper *LocalNetworkHelper) handleResponses() {
 
 			return
 		}
+		if flags&unix.MSG_CTRUNC != 0 {
+			err := errors.New("truncated ancillary data from the local network helper")
+			localNetworkHelper.err.CompareAndSwap(nil, &err)
 
-		// Parse response(s)
-		decoder := json.NewDecoder(bytes.NewReader(buf[:n]))
+			return
+		}
+		if oobn > 0 {
+			controlMessages, err := unix.ParseSocketControlMessage(oob[:oobn])
+			if err != nil {
+				err = fmt.Errorf("failed to parse socket control message: %w", err)
+				localNetworkHelper.err.CompareAndSwap(nil, &err)
 
-		for i := 0; ; i++ {
+				return
+			}
+
+			for _, controlMessage := range controlMessages {
+				if controlMessage.Header.Level != unix.SOL_SOCKET || controlMessage.Header.Type != unix.SCM_RIGHTS {
+					err := fmt.Errorf(
+						"unexpected socket control message level %d type %d",
+						controlMessage.Header.Level,
+						controlMessage.Header.Type,
+					)
+					localNetworkHelper.err.CompareAndSwap(nil, &err)
+
+					return
+				}
+
+				rights, err := unix.ParseUnixRights(&controlMessage)
+				if err != nil {
+					err = fmt.Errorf("failed to parse unix rights: %w", err)
+					localNetworkHelper.err.CompareAndSwap(nil, &err)
+
+					return
+				}
+				pendingRights = append(pendingRights, rights...)
+			}
+		}
+
+		// A stream read may end in the middle of a JSON response. Keep those bytes
+		// until the remaining bytes arrive. File descriptors are queued separately
+		// because recvmsg may return preceding stream bytes in the same read as
+		// ancillary data; the read buffer does not expose the descriptor's offset.
+		pending = append(pending, buf[:n]...)
+
+		for len(pending) > 0 {
+			decoder := json.NewDecoder(bytes.NewReader(pending))
 			var privilegedSocketResponse socketResponse
 
 			if err := decoder.Decode(&privilegedSocketResponse); err != nil {
-				if errors.Is(err, io.EOF) {
+				if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 					break
 				}
 
@@ -251,6 +299,8 @@ func (localNetworkHelper *LocalNetworkHelper) handleResponses() {
 
 				return
 			}
+			consumed := int(decoder.InputOffset())
+			pending = pending[consumed:]
 
 			processedRequest, ok := localNetworkHelper.requestsProcessed.LoadAndDelete(privilegedSocketResponse.Token)
 			if !ok {
@@ -261,23 +311,16 @@ func (localNetworkHelper *LocalNetworkHelper) handleResponses() {
 				return
 			}
 
-			// As per POSIX.1-2017[1] (found in StackOverflow question[2]):
-			//
-			// >Ancillary data is received as if it were queued along with
-			// >the first normal data octet in the segment (if any).
-			//
-			// This means that a single ReadMsgUnix() may yield multiple responses,
-			// but oob will be only valid for the first response.
-			//
-			// [1]: https://pubs.opengroup.org/onlinepubs/9699919799/functions/V2_chap02.html
-			// [2]: https://unix.stackexchange.com/questions/185011/what-happens-with-unix-stream-ancillary-data-on-partial-reads
-			var currentOOB []byte
-
-			if i == 0 {
-				currentOOB = oob[:oobn]
+			// The helper sends exactly one descriptor for each successful dial
+			// response and none for errors. Stream order preserves that association,
+			// even when recvmsg coalesces bytes from adjacent responses.
+			fd := -1
+			if privilegedSocketResponse.Error == "" && len(pendingRights) > 0 {
+				fd = pendingRights[0]
+				pendingRights = pendingRights[1:]
 			}
 
-			netConn, err := handleResponse(privilegedSocketResponse, currentOOB)
+			netConn, err := handleResponse(privilegedSocketResponse, fd)
 			processedRequest.replyCh <- dialReply{
 				conn: netConn,
 				err:  err,
@@ -286,33 +329,20 @@ func (localNetworkHelper *LocalNetworkHelper) handleResponses() {
 	}
 }
 
-func handleResponse(privilegedSocketResponse socketResponse, oob []byte) (net.Conn, error) {
+func handleResponse(privilegedSocketResponse socketResponse, fd int) (net.Conn, error) {
 	if privilegedSocketResponse.Error != "" {
 		return nil, fmt.Errorf("%s", privilegedSocketResponse.Error)
 	}
-
-	socketControlMessages, err := unix.ParseSocketControlMessage(oob)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse socket control message: %w", err)
+	if fd < 0 {
+		return nil, errors.New("successful dial response is missing its socket descriptor")
 	}
 
-	if len(socketControlMessages) != 1 {
-		return nil, fmt.Errorf("expected exactly one socket control message, got %d", len(socketControlMessages))
-	}
-
-	unixRights, err := unix.ParseUnixRights(&socketControlMessages[0])
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse unix rights: %w", err)
-	}
-
-	if len(unixRights) != 1 {
-		return nil, fmt.Errorf("expected exactly one unix right, got %d", len(unixRights))
-	}
-
-	netFile := os.NewFile(uintptr(unixRights[0]), "")
+	netFile := os.NewFile(uintptr(fd), "")
 
 	netConn, err := net.FileConn(netFile)
 	if err != nil {
+		_ = netFile.Close()
+
 		return nil, fmt.Errorf("failed to convert netFile to netConn: %w", err)
 	}
 
