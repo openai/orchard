@@ -456,6 +456,18 @@ func compatibleArchAndRuntime(vm v1.VM, worker v1.Worker) bool {
 	return vm.Arch == worker.Arch && vm.Runtime == worker.Runtime
 }
 
+func restartDue(vm *v1.VM) bool {
+	return vm.RestartPolicy == v1.RestartPolicyOnFailure &&
+		vm.Status == v1.VMStatusFailed &&
+		time.Since(vm.RestartedAt) > schedulerVMRestartDelay
+}
+
+func needsHealthCheck(vm *v1.VM) bool {
+	// A failed retry can be de-scheduled before the restart delay expires.
+	// Revisit it once the delay has passed without holding worker capacity.
+	return vm.IsScheduled() || (vm.PowerState == v1.PowerStateRunning && !vm.RestartedAt.IsZero() && restartDue(vm))
+}
+
 func (scheduler *Scheduler) healthCheckingLoopIteration() (int, error) {
 	// Stats for the caller
 	var numVMs int
@@ -478,15 +490,9 @@ func (scheduler *Scheduler) healthCheckingLoopIteration() (int, error) {
 	}
 
 	// Process each VM in a lagging list of VMs in an individual
-	// transaction, re-checking that the VM still exists
-	// and it is still scheduled
+	// transaction, re-checking that the VM still needs a health check.
 	for _, vm := range vms {
-		if !vm.IsScheduled() {
-			// Not a scheduled VM
-			//
-			// We'll re-check this below, but this allows us
-			// to avoid wasting cycles opening a transaction
-			// for nothing.
+		if !needsHealthCheck(&vm) {
 			continue
 		}
 
@@ -501,8 +507,7 @@ func (scheduler *Scheduler) healthCheckingLoopIteration() (int, error) {
 				return err
 			}
 
-			if !currentVM.IsScheduled() {
-				// Not a scheduled VM, nothing to do
+			if !needsHealthCheck(currentVM) {
 				return nil
 			}
 
@@ -526,11 +531,7 @@ func (scheduler *Scheduler) healthCheckVM(txn storepkg.Transaction, vm v1.VM) er
 	vm.ObservedWireGuard = nil
 
 	// Schedule a VM restart if the restart policy mandates it
-	needsRestart := vm.RestartPolicy == v1.RestartPolicyOnFailure &&
-		vm.Status == v1.VMStatusFailed &&
-		time.Since(vm.RestartedAt) > schedulerVMRestartDelay
-
-	if needsRestart {
+	if restartDue(&vm) {
 		logger.Debugf("restarting VM")
 
 		lifecycle.Report(&vm, "VM restarted", scheduler.logger)
