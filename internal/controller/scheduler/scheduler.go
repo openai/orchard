@@ -363,8 +363,8 @@ NextVM:
 				// Fill out the actual CPU allocation
 				if unscheduledVM.CPU == 0 {
 					// Provide defaults for VMs with implicit CPU specification
-					if worker.DefaultCPU != 0 {
-						unscheduledVM.AssignedCPU = worker.DefaultCPU
+					if currentWorker.DefaultCPU != 0 {
+						unscheduledVM.AssignedCPU = currentWorker.DefaultCPU
 					} else {
 						unscheduledVM.AssignedCPU = 4
 					}
@@ -375,8 +375,8 @@ NextVM:
 				// Fill out the actual memory allocation
 				if unscheduledVM.Memory == 0 {
 					// Provide defaults for VMs with implicit memory specification
-					if worker.DefaultMemory != 0 {
-						unscheduledVM.AssignedMemory = worker.DefaultMemory
+					if currentWorker.DefaultMemory != 0 {
+						unscheduledVM.AssignedMemory = currentWorker.DefaultMemory
 					} else {
 						unscheduledVM.AssignedMemory = 8192
 					}
