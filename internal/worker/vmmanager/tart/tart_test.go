@@ -117,6 +117,40 @@ func TestRunRootDiskOpts(t *testing.T) {
 	}
 }
 
+func TestRunProvisioningOpts(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		provisioningOpts string
+		wantFlags        string
+	}{
+		{name: "default"},
+		{
+			name:             "provisioning",
+			provisioningOpts: "username=admin,password=admin,enablesRemoteLogin=true",
+			wantFlags:        "--provisioning-opts=username=admin,password=admin,enablesRemoteLogin=true ",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			commandLog := installCloneFakeTart(t, "", "")
+			vm := newCloneTestVM(v1.VM{
+				Name:             "test-vm",
+				UID:              "00112233-4455-6677-8899-aabbccddeeff",
+				ProvisioningOpts: test.provisioningOpts,
+				Audio:            true,
+				Clipboard:        true,
+				USBAccessories:   true,
+			})
+			vm.ctx = t.Context()
+			vm.ConditionsSet().Add(v1.ConditionTypeStopping)
+
+			vm.run(t.Context(), nil)
+
+			require.NoError(t, vm.Err())
+			requireCloneCommands(t, commandLog, []string{"run " + test.wantFlags + vm.id()})
+		})
+	}
+}
+
 func TestCloneAndConfigureConfiguresStoppedVM(t *testing.T) {
 	tests := []struct {
 		name     string

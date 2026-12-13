@@ -31,17 +31,18 @@ type Meta struct {
 }
 
 type VM struct {
-	Image           string          `json:"image,omitempty"`
-	ImagePullPolicy ImagePullPolicy `json:"imagePullPolicy,omitempty"`
-	CPU             uint64          `json:"cpu,omitempty"`
-	Memory          uint64          `json:"memory,omitempty"`
-	DiskSize        uint64          `json:"diskSize,omitempty"`
-	RootDiskOpts    string          `json:"rootDiskOpts,omitempty"`
-	NetBridged      string          `json:"net-bridged,omitempty"`
-	Headless        bool            `json:"headless,omitempty"`
-	Nested          bool            `json:"nested,omitempty"`
-	Audio           bool            `json:"audio,omitempty"`
-	Clipboard       bool            `json:"clipboard,omitempty"`
+	Image            string          `json:"image,omitempty"`
+	ImagePullPolicy  ImagePullPolicy `json:"imagePullPolicy,omitempty"`
+	CPU              uint64          `json:"cpu,omitempty"`
+	Memory           uint64          `json:"memory,omitempty"`
+	DiskSize         uint64          `json:"diskSize,omitempty"`
+	RootDiskOpts     string          `json:"rootDiskOpts,omitempty"`
+	ProvisioningOpts string          `json:"provisioningOpts,omitempty"`
+	NetBridged       string          `json:"net-bridged,omitempty"`
+	Headless         bool            `json:"headless,omitempty"`
+	Nested           bool            `json:"nested,omitempty"`
+	Audio            bool            `json:"audio,omitempty"`
+	Clipboard        bool            `json:"clipboard,omitempty"`
 
 	VMSpec
 	VMSpecReadOnly
@@ -198,6 +199,14 @@ func (vm *VM) validateSpec() error {
 		if vm.RootDiskOpts != "" {
 			return unsupportedFieldError("rootDiskOpts")
 		}
+		if vm.ProvisioningOpts != "" {
+			return unsupportedFieldError("provisioningOpts")
+		}
+	}
+
+	// Tart only provisions macOS guests
+	if vm.ProvisioningOpts != "" && vm.OS == OSLinux {
+		return errors.New("provisioningOpts is only supported for macOS VMs")
 	}
 
 	if vm.WireGuard != nil {

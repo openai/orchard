@@ -713,6 +713,14 @@ components:
             Options for the VM's root disk, passed as the `--root-disk-opts` command-line argument to `tart run`.
             Only supported by the Tart runtime. This field cannot be changed after the VM is created.
           example: sync=fsync
+        provisioningOpts:
+          type: string
+          description: |
+            Options to provision a macOS guest on its first boot, passed as the `--provisioning-opts` command-line argument to `tart run`.
+            A comma-separated list of `key=value` pairs, such as `username`, `password`, `fullName`, `logsInAutomatically` and `enablesRemoteLogin`.
+            Only supported by the Tart runtime for macOS VMs, and requires macOS 27 (or newer) on the worker and in the guest.
+            This field cannot be changed after the VM is created.
+          example: username=admin,password=admin,enablesRemoteLogin=true
         endpoints:
           type: array
           description: |
