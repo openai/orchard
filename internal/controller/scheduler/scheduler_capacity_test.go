@@ -167,6 +167,79 @@ func TestSchedulingRequiresEmptyValuedLabel(t *testing.T) {
 	}))
 }
 
+func TestHealthCheckRetriesAfterRestartDelay(t *testing.T) {
+	logger := zap.NewNop().Sugar()
+	store, err := badger.NewBadgerStore(t.TempDir(), true, logger)
+	require.NoError(t, err)
+
+	var worker v1.Worker
+	worker.Name = "worker-a"
+	worker.LastSeen = time.Now()
+
+	var vm v1.VM
+	vm.Name = "retry"
+	vm.UID = "retry-uid"
+	vm.Worker = worker.Name
+	vm.Status = v1.VMStatusFailed
+	vm.PowerState = v1.PowerStateRunning
+	vm.RestartPolicy = v1.RestartPolicyOnFailure
+	vm.RestartCount = 1
+	vm.RestartedAt = time.Now()
+	require.NoError(t, store.Update(func(txn storepkg.Transaction) error {
+		if err := txn.SetWorker(worker); err != nil {
+			return err
+		}
+		return txn.SetVM(vm)
+	}))
+
+	scheduler, err := NewScheduler(store, notifier.NewNotifier(logger), time.Minute, logger)
+	require.NoError(t, err)
+	_, err = scheduler.healthCheckingLoopIteration()
+	require.NoError(t, err)
+
+	// The failed attempt releases its capacity before the next retry is due.
+	require.NoError(t, store.Update(func(txn storepkg.Transaction) error {
+		failed, err := txn.GetVM(vm.Name)
+		require.NoError(t, err)
+		require.False(t, failed.IsScheduled())
+		require.Equal(t, v1.VMStatusFailed, failed.Status)
+		require.Equal(t, vm.RestartCount, failed.RestartCount)
+		failed.RestartedAt = time.Now().Add(-2 * schedulerVMRestartDelay)
+		return txn.SetVM(*failed)
+	}))
+
+	_, err = scheduler.healthCheckingLoopIteration()
+	require.NoError(t, err)
+	require.NoError(t, store.View(func(txn storepkg.Transaction) error {
+		retry, err := txn.GetVM(vm.Name)
+		require.NoError(t, err)
+		require.Equal(t, v1.VMStatusPending, retry.Status)
+		require.Equal(t, vm.RestartCount+1, retry.RestartCount)
+		require.Empty(t, retry.Worker)
+		require.False(t, retry.IsScheduled())
+		return nil
+	}))
+}
+
+func TestUnscheduledRestartRequiresRunningPowerStateAndRetryPolicy(t *testing.T) {
+	var vm v1.VM
+	vm.Status = v1.VMStatusFailed
+	vm.RestartedAt = time.Now().Add(-2 * schedulerVMRestartDelay)
+	vm.PowerState = v1.PowerStateRunning
+	vm.RestartPolicy = v1.RestartPolicyNever
+	require.False(t, needsHealthCheck(&vm))
+
+	vm.RestartPolicy = v1.RestartPolicyOnFailure
+	vm.PowerState = v1.PowerStateStopped
+	require.False(t, needsHealthCheck(&vm))
+	vm.PowerState = v1.PowerStateSuspended
+	require.False(t, needsHealthCheck(&vm))
+
+	vm.PowerState = v1.PowerStateRunning
+	vm.RestartedAt = time.Time{}
+	require.False(t, needsHealthCheck(&vm))
+}
+
 type replaceAfterViewStore struct {
 	storepkg.Store
 
