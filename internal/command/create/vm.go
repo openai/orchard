@@ -23,6 +23,7 @@ var cpu uint64
 var memory uint64
 var diskSize uint64
 var rootDiskOpts string
+var provisioningOpts string
 var netSoftnet bool
 var netSoftnetAllow []string
 var netSoftnetBlock []string
@@ -67,6 +68,9 @@ func newCreateVMCommand() *cobra.Command {
 		"(no resizing is done by default and VM's image default size is used)")
 	command.Flags().StringVar(&rootDiskOpts, "root-disk-opts", "", "options for the VM's root disk, "+
 		"see \"tart run\"'s help for \"--root-disk-opts\" for more details, e.g. \"sync=fsync\" (Tart runtime only)")
+	command.Flags().StringVar(&provisioningOpts, "provisioning-opts", "", "options to provision a macOS guest "+
+		"on its first boot, see \"tart run\"'s help for \"--provisioning-opts\" for more details, "+
+		"e.g. \"username=admin,password=admin,enablesRemoteLogin=true\" (Tart runtime and macOS 27 or newer only)")
 	command.Flags().BoolVar(&netSoftnet, "net-softnet", false, "whether to use Softnet network isolation")
 	command.Flags().StringSliceVar(&netSoftnetAllow, "net-softnet-allow", []string{},
 		"comma-separated list of CIDRs to allow the traffic to when using Softnet isolation, see "+
@@ -152,11 +156,12 @@ func runCreateVM(cmd *cobra.Command, args []string) error {
 		Meta: v1.Meta{
 			Name: name,
 		},
-		Image:        image,
-		CPU:          cpu,
-		Memory:       memory,
-		DiskSize:     diskSize,
-		RootDiskOpts: rootDiskOpts,
+		Image:            image,
+		CPU:              cpu,
+		Memory:           memory,
+		DiskSize:         diskSize,
+		RootDiskOpts:     rootDiskOpts,
+		ProvisioningOpts: provisioningOpts,
 		VMSpec: v1.VMSpec{
 			OS:                   vmOS,
 			Arch:                 vmArch,
