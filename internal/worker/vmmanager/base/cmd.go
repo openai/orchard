@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -30,6 +31,16 @@ func CmdWithExtraFiles(
 	extraFiles []*os.File,
 	args ...string,
 ) (string, string, error) {
+	return runCmd(ctx, logger, commandName, extraFiles, nil, args...)
+}
+
+// CmdWithStdout mirrors stdout while the command runs, retaining the same
+// captured output and exit errors as Cmd. The writer must not block.
+func CmdWithStdout(ctx context.Context, logger *zap.SugaredLogger, commandName string, out io.Writer, args ...string) (string, string, error) {
+	return runCmd(ctx, logger, commandName, nil, out, args...)
+}
+
+func runCmd(ctx context.Context, logger *zap.SugaredLogger, commandName string, extraFiles []*os.File, out io.Writer, args ...string) (string, string, error) {
 	cmd := exec.CommandContext(ctx, commandName, args...)
 
 	cmd.ExtraFiles = extraFiles
@@ -37,6 +48,9 @@ func CmdWithExtraFiles(
 	var stdout, stderr bytes.Buffer
 
 	cmd.Stdout = &stdout
+	if out != nil {
+		cmd.Stdout = io.MultiWriter(&stdout, out)
+	}
 	cmd.Stderr = &stderr
 
 	logger.Debugf("running '%s %s'", commandName, strings.Join(args, " "))

@@ -92,11 +92,9 @@ func NewVM(
 		defer vm.wg.Done()
 
 		if vmResource.ImagePullPolicy == v1.ImagePullPolicyAlways {
-			vm.SetStatusMessage("pulling VM image...")
-
 			pullStartedAt := time.Now()
 
-			_, _, err := Tart(vm.ctx, vm.logger, "pull", vm.resource.Image)
+			err := vm.transfer(vm.ctx, "pulling VM image", "pull", vm.resource.Image)
 			if err != nil {
 				select {
 				case <-vm.ctx.Done():
@@ -164,9 +162,7 @@ func (vm *VM) id() string {
 }
 
 func (vm *VM) cloneAndConfigure(ctx context.Context) error {
-	vm.SetStatusMessage("cloning VM...")
-
-	_, _, err := Tart(ctx, vm.logger, "clone", vm.resource.Image, vm.id())
+	err := vm.transfer(ctx, "cloning VM", "clone", vm.resource.Image, vm.id())
 	if err != nil {
 		return err
 	}
