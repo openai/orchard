@@ -268,6 +268,8 @@ func (worker *Worker) runNewSession(ctx context.Context, onWatchHealthy func()) 
 		return nil
 	}
 
+	worker.logger.Infof("registered worker %s", worker.name)
+
 	info, err := worker.client.Controller().Info(ctx)
 	if err != nil {
 		worker.logger.Warnf("failed to retrieve controller info: %v", err)
@@ -466,22 +468,14 @@ func (worker *Worker) registerWorker(ctx context.Context) error {
 		return err
 	}
 
-	worker.logger.Infof("registered worker %s", worker.name)
-
 	return nil
 }
 
 func (worker *Worker) updateWorker(ctx context.Context) error {
-	workerResource, err := worker.client.Workers().Get(ctx, worker.name)
-	if err != nil {
-		return fmt.Errorf("%w: failed to retrieve worker from the API: %v", ErrPollFailed, err)
-	}
-
-	worker.logger.Debugf("got worker from the API")
-
-	workerResource.LastSeen = time.Now()
-
-	if _, err := worker.client.Workers().Update(ctx, *workerResource); err != nil {
+	// Use the registration upsert, which only updates worker-owned fields,
+	// instead of a read-modify-write of the worker resource that could revert
+	// a concurrent "orchard pause worker" or "orchard resume worker".
+	if err := worker.registerWorker(ctx); err != nil {
 		return fmt.Errorf("%w: failed to update worker in the API: %v", ErrPollFailed, err)
 	}
 

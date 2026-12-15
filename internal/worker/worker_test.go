@@ -36,7 +36,6 @@ import (
 const (
 	recoveryTestWorkerName = "worker-a"
 	recoveryTestVMUID      = "running-vm-uid"
-	recoveryTestWorkerPath = "/v1/workers/" + recoveryTestWorkerName
 	recoveryTestVMsPath    = "/v1/vms"
 	recoveryTestWatchPath  = "/v1/rpc/watch"
 	recoveryTestInfoPath   = "/v1/controller/info"
@@ -192,6 +191,7 @@ func TestRunNewSessionReconcilesVMsOnlyAfterWorkerRegistration(t *testing.T) {
 	onDiskName := ondiskname.New("orphaned-vm", startupTestVMUID, 0).String()
 	script, commandsPath := fakeTartInventoryScript(t, onDiskName)
 	var commandsAtRegistration atomic.Value
+	var vmListings atomic.Int32
 
 	worker := newWorkerWithFakeTart(t, script,
 		func(writer http.ResponseWriter, request *http.Request) bool {
@@ -206,7 +206,8 @@ func TestRunNewSessionReconcilesVMsOnlyAfterWorkerRegistration(t *testing.T) {
 
 				return true
 			}
-			commandsAtRegistration.Store(string(commands))
+			// Heartbeats register too. Only the first registration gates reconciliation.
+			commandsAtRegistration.CompareAndSwap(nil, string(commands))
 
 			var workerResource v1.Worker
 			if err := json.NewDecoder(request.Body).Decode(&workerResource); err != nil {
@@ -217,6 +218,17 @@ func TestRunNewSessionReconcilesVMsOnlyAfterWorkerRegistration(t *testing.T) {
 			}
 
 			writeRecoveryTestJSON(t, writer, workerResource)
+
+			return true
+		},
+		// Startup reconciliation lists the controller's VMs once. Fail the next
+		// listing, which is the session's first VM sync, to end the session.
+		func(writer http.ResponseWriter, request *http.Request) bool {
+			if request.URL.Path != recoveryTestVMsPath || vmListings.Add(1) == 1 {
+				return false
+			}
+
+			writer.WriteHeader(http.StatusInternalServerError)
 
 			return true
 		},
@@ -354,7 +366,6 @@ func TestWorkerNameLabel(t *testing.T) {
 func TestWorkerRecoversControllerSessionWithoutDeletingRunningVM(t *testing.T) {
 	firstHeartbeat := make(chan struct{})
 	reregistered := make(chan struct{})
-	var firstHeartbeatOnce sync.Once
 	var registrations atomic.Int32
 	var watches atomic.Int32
 
@@ -378,7 +389,12 @@ func TestWorkerRecoversControllerSessionWithoutDeletingRunningVM(t *testing.T) {
 				return
 			}
 
-			if registrations.Add(1) == 2 {
+			// The first session registers and then heartbeats through
+			// registration, so the third request is the re-registration.
+			switch registrations.Add(1) {
+			case 2:
+				close(firstHeartbeat)
+			case 3:
 				close(reregistered)
 			}
 
@@ -387,17 +403,6 @@ func TestWorkerRecoversControllerSessionWithoutDeletingRunningVM(t *testing.T) {
 			writeRecoveryTestJSON(t, writer, v1.ControllerInfo{
 				Capabilities: v1.ControllerCapabilities{v1.ControllerCapabilityRPCV2},
 			})
-		case request.Method == http.MethodGet && request.URL.Path == recoveryTestWorkerPath:
-			writeRecoveryTestJSON(t, writer, v1.Worker{Meta: v1.Meta{Name: recoveryTestWorkerName}})
-		case request.Method == http.MethodPut && request.URL.Path == recoveryTestWorkerPath:
-			var workerResource v1.Worker
-			if err := json.NewDecoder(request.Body).Decode(&workerResource); err != nil {
-				t.Errorf("failed to decode worker heartbeat: %v", err)
-				return
-			}
-
-			firstHeartbeatOnce.Do(func() { close(firstHeartbeat) })
-			writeRecoveryTestJSON(t, writer, workerResource)
 		case request.Method == http.MethodGet && request.URL.Path == recoveryTestVMsPath:
 			writeRecoveryTestJSON(t, writer, []v1.VM{})
 		case request.URL.Path == recoveryTestWatchPath:
@@ -577,10 +582,6 @@ func testWorkerBacksOffPersistentRPCWatchFailure(t *testing.T, useRPCV2 bool, cl
 				info.Capabilities = v1.ControllerCapabilities{v1.ControllerCapabilityRPCV2}
 			}
 			writeRecoveryTestJSON(t, writer, info)
-		case request.Method == http.MethodGet && request.URL.Path == recoveryTestWorkerPath:
-			writeRecoveryTestJSON(t, writer, v1.Worker{Meta: v1.Meta{Name: recoveryTestWorkerName}})
-		case request.Method == http.MethodPut && request.URL.Path == recoveryTestWorkerPath:
-			writeRecoveryTestJSON(t, writer, v1.Worker{Meta: v1.Meta{Name: recoveryTestWorkerName}})
 		case request.Method == http.MethodGet && request.URL.Path == recoveryTestVMsPath:
 			writeRecoveryTestJSON(t, writer, []v1.VM{})
 		case request.URL.Path == recoveryTestWatchPath:
