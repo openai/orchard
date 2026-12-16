@@ -18,6 +18,7 @@ import (
 type VM interface {
 	vmNetwork
 	vmLifecycle
+	vmShutdown
 
 	Resource() v1.VM
 	SetResource(vmResource v1.VM)
@@ -34,6 +35,15 @@ type vmNetwork interface {
 	IP(ctx context.Context) (string, error)
 }
 
+type vmShutdown interface {
+	// RunShutdownScript runs the VM's ShutdownScript (if any) over SSH.
+	//
+	// It must respect ctx and return once it's done, even if the script itself
+	// hasn't finished, so that callers can bound how long they wait for it
+	// before proceeding with deletion regardless of the outcome.
+	RunShutdownScript(ctx context.Context) error
+}
+
 type vmLifecycle interface {
 	Started() bool
 	Status() v1.VMStatus
@@ -45,12 +55,6 @@ type vmLifecycle interface {
 	Start(eventStreamer *client.EventStreamer)
 	Suspend() <-chan error
 	Stop() <-chan error
-	// RunShutdownScript runs the VM's ShutdownScript (if any) over SSH.
-	//
-	// It must respect ctx and return once it's done, even if the script itself
-	// hasn't finished, so that callers can bound how long they wait for it
-	// before proceeding with deletion regardless of the outcome.
-	RunShutdownScript(ctx context.Context) error
 	Delete() error
 }
 

@@ -115,34 +115,62 @@ func TestWorkerAccountActsOnlyOnItsOwnVMsAndWorker(t *testing.T) {
 		handler                    func(*Controller) func(*gin.Context) responder.Responder
 		want                       int
 	}{
-		{"state of its own VM", http.MethodPut, "own-vm", `{"status":"running"}`,
-			func(c *Controller) func(*gin.Context) responder.Responder { return c.updateVMState }, http.StatusOK},
-		{"state of another worker's VM", http.MethodPut, "other-vm", `{"status":"failed"}`,
-			func(c *Controller) func(*gin.Context) responder.Responder { return c.updateVMState }, http.StatusForbidden},
-		{"state of an unassigned VM", http.MethodPut, "unassigned-vm", `{"status":"failed"}`,
-			func(c *Controller) func(*gin.Context) responder.Responder { return c.updateVMState }, http.StatusForbidden},
-		{"spec of another worker's VM", http.MethodPut, "other-vm", `{"startup_script":{"script_content":"id"}}`,
-			func(c *Controller) func(*gin.Context) responder.Responder { return c.updateVMSpec }, http.StatusForbidden},
-		{"events of its own VM", http.MethodPost, "own-vm", `[]`,
-			func(c *Controller) func(*gin.Context) responder.Responder { return c.appendVMEvents }, http.StatusOK},
-		{"events of another worker's VM", http.MethodPost, "other-vm", `[]`,
-			func(c *Controller) func(*gin.Context) responder.Responder { return c.appendVMEvents }, http.StatusForbidden},
-		{"registers itself", http.MethodPost, "", `{"name":"worker-a"}`,
-			func(c *Controller) func(*gin.Context) responder.Responder { return c.createWorker }, http.StatusOK},
-		{"registers as another worker", http.MethodPost, "", `{"name":"worker-b"}`,
-			func(c *Controller) func(*gin.Context) responder.Responder { return c.createWorker }, http.StatusForbidden},
-		{"registers a new name", http.MethodPost, "", `{"name":"worker-c"}`,
-			func(c *Controller) func(*gin.Context) responder.Responder { return c.createWorker }, http.StatusForbidden},
-		{"heartbeat for itself", http.MethodPut, "worker-a", `{"name":"worker-a"}`,
-			func(c *Controller) func(*gin.Context) responder.Responder { return c.updateWorker }, http.StatusOK},
-		{"pauses another worker", http.MethodPut, "worker-b", `{"name":"worker-b","schedulingPaused":true}`,
-			func(c *Controller) func(*gin.Context) responder.Responder { return c.updateWorker }, http.StatusForbidden},
+		{
+			"state of its own VM", http.MethodPut, "own-vm", `{"status":"running"}`,
+			func(c *Controller) func(*gin.Context) responder.Responder { return c.updateVMState }, http.StatusOK,
+		},
+		{
+			"state of another worker's VM", http.MethodPut, "other-vm", `{"status":"failed"}`,
+			func(c *Controller) func(*gin.Context) responder.Responder { return c.updateVMState }, http.StatusForbidden,
+		},
+		{
+			"state of an unassigned VM", http.MethodPut, "unassigned-vm", `{"status":"failed"}`,
+			func(c *Controller) func(*gin.Context) responder.Responder { return c.updateVMState }, http.StatusForbidden,
+		},
+		{
+			"spec of another worker's VM", http.MethodPut, "other-vm", `{"startup_script":{"script_content":"id"}}`,
+			func(c *Controller) func(*gin.Context) responder.Responder { return c.updateVMSpec }, http.StatusForbidden,
+		},
+		{
+			"events of its own VM", http.MethodPost, "own-vm", `[]`,
+			func(c *Controller) func(*gin.Context) responder.Responder { return c.appendVMEvents }, http.StatusOK,
+		},
+		{
+			"events of another worker's VM", http.MethodPost, "other-vm", `[]`,
+			func(c *Controller) func(*gin.Context) responder.Responder { return c.appendVMEvents }, http.StatusForbidden,
+		},
+		{
+			"registers itself", http.MethodPost, "", `{"name":"worker-a"}`,
+			func(c *Controller) func(*gin.Context) responder.Responder { return c.createWorker }, http.StatusOK,
+		},
+		{
+			"registers as another worker", http.MethodPost, "", `{"name":"worker-b"}`,
+			func(c *Controller) func(*gin.Context) responder.Responder { return c.createWorker }, http.StatusForbidden,
+		},
+		{
+			"registers a new name", http.MethodPost, "", `{"name":"worker-c"}`,
+			func(c *Controller) func(*gin.Context) responder.Responder { return c.createWorker }, http.StatusForbidden,
+		},
+		{
+			"heartbeat for itself", http.MethodPut, "worker-a", `{"name":"worker-a"}`,
+			func(c *Controller) func(*gin.Context) responder.Responder { return c.updateWorker }, http.StatusOK,
+		},
+		{
+			"pauses another worker", http.MethodPut, "worker-b", `{"name":"worker-b","schedulingPaused":true}`,
+			func(c *Controller) func(*gin.Context) responder.Responder { return c.updateWorker }, http.StatusForbidden,
+		},
 		// The handler updates the worker the path names and ignores the body's name, so this
 		// touches only worker-a (the loop below checks worker-b stays unpaused).
-		{"names another worker in the body under its own path", http.MethodPut, "worker-a", `{"name":"worker-b","schedulingPaused":true}`,
-			func(c *Controller) func(*gin.Context) responder.Responder { return c.updateWorker }, http.StatusOK},
-		{"names itself in the body under another worker's path", http.MethodPut, "worker-b", `{"name":"worker-a","schedulingPaused":true}`,
-			func(c *Controller) func(*gin.Context) responder.Responder { return c.updateWorker }, http.StatusForbidden},
+		{
+			"names another worker in the body under its own path", http.MethodPut, "worker-a",
+			`{"name":"worker-b","schedulingPaused":true}`,
+			func(c *Controller) func(*gin.Context) responder.Responder { return c.updateWorker }, http.StatusOK,
+		},
+		{
+			"names itself in the body under another worker's path", http.MethodPut, "worker-b",
+			`{"name":"worker-a","schedulingPaused":true}`,
+			func(c *Controller) func(*gin.Context) responder.Responder { return c.updateWorker }, http.StatusForbidden,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			controller, store := workerScopeController()
