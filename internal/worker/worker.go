@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"time"
 
 	goruntime "runtime"
@@ -48,6 +49,8 @@ const (
 	onDiskVMSyncTimeout          = 30 * time.Second
 
 	tartVersionSoftnetPolicyUpdates = "2.34.0"
+
+	DefaultVMStopTimeoutSeconds = 5
 )
 
 var (
@@ -72,6 +75,7 @@ type Worker struct {
 	runtime runtime.Runtime
 
 	softnetPolicyUpdates mo.Option[bool]
+	vmStopTimeoutSeconds uint16
 
 	vmPullTimeHistogram metric.Float64Histogram
 
@@ -85,11 +89,12 @@ type Worker struct {
 
 func New(client *client.Client, opts ...Option) (*Worker, error) {
 	worker := &Worker{
-		client:        client,
-		pollTicker:    time.NewTicker(pollInterval),
-		recoveredVMs:  make(map[ondiskname.OnDiskName]time.Time),
-		vmm:           vmmanager.New(),
-		syncRequested: make(chan bool, 1),
+		client:               client,
+		pollTicker:           time.NewTicker(pollInterval),
+		recoveredVMs:         make(map[ondiskname.OnDiskName]time.Time),
+		vmm:                  vmmanager.New(),
+		syncRequested:        make(chan bool, 1),
+		vmStopTimeoutSeconds: DefaultVMStopTimeoutSeconds,
 	}
 
 	// Apply options
@@ -113,9 +118,9 @@ func New(client *client.Client, opts ...Option) (*Worker, error) {
 
 	if worker.runtime == nil {
 		if goruntime.GOOS == "linux" {
-			worker.runtime = runtime.NewVetu()
+			worker.runtime = runtime.NewVetu(worker.vmStopTimeoutSeconds)
 		} else {
-			worker.runtime = runtime.NewTart()
+			worker.runtime = runtime.NewTart(worker.vmStopTimeoutSeconds)
 		}
 	}
 
@@ -602,6 +607,36 @@ func (worker *Worker) syncVMs(
 		switch action {
 		case ActionCreate:
 			// Remote VM was created, but not the local VM
+			if vmResource.PowerState == v1.PowerStateStopped || vmResource.PowerState == v1.PowerStateSuspended {
+				if vmResource.ObservedGeneration == vmResource.Generation &&
+					v1.ConditionIsFalse(vmResource.Conditions, v1.ConditionTypeRunning) {
+					continue
+				}
+
+				// A launch from a previous worker may still be waiting on this disk.
+				exists, err := worker.hasLocalVMDisk(onDiskName)
+				if err != nil {
+					worker.logger.Warnf("cannot check pending VM %s: %v", onDiskName, err)
+					continue
+				}
+
+				if exists {
+					continue
+				}
+
+				vmResource.ObservedGeneration = vmResource.Generation
+				v1.ConditionsSet(&vmResource.Conditions, v1.Condition{
+					Type:  v1.ConditionTypeRunning,
+					State: v1.ConditionStateFalse,
+				})
+
+				if err := updateVM(ctx, *vmResource); err != nil {
+					return err
+				}
+
+				continue
+			}
+
 			if hasUnaccountedRecoveredVM {
 				worker.logger.Warnf("deferring VM %s while recovered VMs are missing from controller inventory",
 					onDiskName)
@@ -631,6 +666,7 @@ func (worker *Worker) syncVMs(
 			// Mark the remote VM as started
 			vmResource.Status = v1.VMStatusRunning
 			vmResource.StatusMessage = vm.StatusMessage()
+			vmResource.ObservedWireGuard = nil
 
 			if err := updateVM(ctx, *vmResource); err != nil {
 				return err
@@ -691,6 +727,7 @@ func (worker *Worker) syncVMs(
 			vmResource.Status = v1.VMStatusFailed
 			vmResource.StatusMessage = statusMessage
 			vmResource.ObservedEndpoints = nil
+			vmResource.ObservedWireGuard = nil
 			if err := updateVM(ctx, *vmResource); err != nil {
 				return err
 			}
@@ -703,6 +740,15 @@ func (worker *Worker) syncVMs(
 				return err
 			}
 		}
+	}
+
+	// A disk can outlive both its controller resource and its local VM handle.
+	stopTimeout := time.Duration(worker.vmStopTimeoutSeconds) * time.Second
+	cleanupCtx, cancel := context.WithTimeout(ctx, onDiskVMSyncTimeout+stopTimeout)
+	defer cancel()
+
+	if err := worker.syncOnDiskVMs(cleanupCtx); err != nil {
+		worker.logger.Warnf("failed to sync on-disk VMs: %v", err)
 	}
 
 	return nil
@@ -723,14 +769,14 @@ func (worker *Worker) monitorRunningVM(
 	// When set, retries during the next sync instead of restarting the VM
 	deferSpecReconciliation := false
 
+	running := vmResource.PowerState == v1.PowerStateRunning && vm.Running()
+
 	// Try to apply the host process updates in-place or recover processes that exited unexpectedly
 	hostProcessesChanged := !currentVMResource.VMSpec.HostProcessesEqual(vmResource.VMSpec)
 	hostProcessesNeedRestart := currentVMResource.Generation == vmResource.Generation &&
 		!vm.HostProcessSet().Ready()
 
-	if vmResource.PowerState == v1.PowerStateRunning &&
-		vm.Running() &&
-		(hostProcessesChanged || hostProcessesNeedRestart) {
+	if running && (hostProcessesChanged || hostProcessesNeedRestart) {
 		if err := vm.HostProcessSet().Replace(ctx, vmResource.HostProcesses); err != nil {
 			worker.logger.Warnf("failed to update host processes for VM %q: %v",
 				vmResource.Name, err)
@@ -748,20 +794,57 @@ func (worker *Worker) monitorRunningVM(
 		vmResource.Endpoints,
 	)
 
-	if vmResource.PowerState == v1.PowerStateRunning &&
-		vm.Running() &&
-		endpointsChanged {
+	if running && endpointsChanged {
 		currentVMResource.Endpoints = vmResource.Endpoints
 		appliedInPlace = true
 	}
 
-	// Advance the generation only if no other specification changes remain
-	if appliedInPlace {
-		if v1.SemanticallyEqual(currentVMResource.VMSpec, vmResource.VMSpec) {
-			currentVMResource = *vmResource
-		}
+	// Determine the WireGuard tunnel status
+	var observedWireGuard *v1.WireGuardStatus
+	hasControl := worker.softnetPolicyUpdates.OrElse(false)
+	statusMessage := vm.StatusMessage()
 
+	if running {
+		switch {
+		case vmResource.WireGuard != nil && !hasControl:
+			// Recording the tunnel would make withdrawal wait on a channel that never existed.
+			statusMessage = "WireGuard requires the Softnet control channel"
+			deferSpecReconciliation = true
+		case vmResource.WireGuard != nil && currentVMResource.Generation != vmResource.Generation:
+			currentVMResource.WireGuard = vmResource.WireGuard
+			appliedInPlace = true
+		case vmResource.WireGuard == nil && currentVMResource.WireGuard != nil:
+			// Keep the previous observation and generation until Softnet confirms removal
+			if err := vm.ClearWireGuard(ctx); err != nil {
+				worker.logger.Warnf("failed to remove WireGuard for VM %q: %v", vmResource.Name, err)
+				observedWireGuard = vmResource.ObservedWireGuard
+				deferSpecReconciliation = true
+			} else {
+				currentVMResource.WireGuard = nil
+				appliedInPlace = true
+			}
+		}
+	}
+
+	// Withdrawing a rejected attachment can restore the running spec without any work.
+	if running && currentVMResource.ObservedGeneration != vmResource.Generation &&
+		v1.SemanticallyEqual(currentVMResource.VMSpec, vmResource.VMSpec) {
+		currentVMResource = *vmResource
+		appliedInPlace = true
+	}
+
+	if appliedInPlace {
 		vm.SetResource(currentVMResource)
+	}
+
+	// Configure the tunnel only when the requested VM generation is running
+	if running && hasControl && vmResource.WireGuard != nil && currentVMResource.Generation == vmResource.Generation {
+		var err error
+
+		observedWireGuard, err = vm.SetWireGuard(ctx, *vmResource.WireGuard)
+		if err != nil {
+			worker.logger.Warnf("failed to configure WireGuard for VM %q: %v", vmResource.Name, err)
+		}
 	}
 
 	// Reconcile specification changes that could not be applied in-place
@@ -769,6 +852,19 @@ func (worker *Worker) monitorRunningVM(
 		worker.reconcileRunningVM(vmResource, vm) //nolint:contextcheck // Event streams outlive sync sessions.
 	}
 
+	if worker.updateObservedState(vmResource, vm, observedWireGuard, statusMessage) {
+		return updateVM(ctx, *vmResource)
+	}
+
+	return nil
+}
+
+func (worker *Worker) updateObservedState(
+	vmResource *v1.VM,
+	vm vmmanager.VM,
+	observedWireGuard *v1.WireGuardStatus,
+	statusMessage string,
+) bool {
 	var updateNeeded bool
 
 	if (worker.runtime.ID() == v1.RuntimeTart || worker.runtime.Synthetic()) &&
@@ -776,8 +872,14 @@ func (worker *Worker) monitorRunningVM(
 		updateNeeded = true
 	}
 
-	if vmResource.StatusMessage != vm.StatusMessage() {
-		vmResource.StatusMessage = vm.StatusMessage()
+	if !v1.SemanticallyEqual(vmResource.ObservedWireGuard, observedWireGuard) {
+		vmResource.ObservedWireGuard = observedWireGuard
+
+		updateNeeded = true
+	}
+
+	if vmResource.StatusMessage != statusMessage {
+		vmResource.StatusMessage = statusMessage
 
 		updateNeeded = true
 	}
@@ -795,11 +897,7 @@ func (worker *Worker) monitorRunningVM(
 		}
 	}
 
-	if updateNeeded {
-		return updateVM(ctx, *vmResource)
-	}
-
-	return nil
+	return updateNeeded
 }
 
 func (worker *Worker) reconcileEndpoints(
@@ -889,6 +987,14 @@ func shouldPreserveRecoveredVM(
 	return false
 }
 
+func (worker *Worker) hasLocalVMDisk(onDiskName ondiskname.OnDiskName) (bool, error) {
+	if worker.runtime.Synthetic() {
+		return false, nil
+	}
+
+	return vmmanager.DiskExists(onDiskName, string(worker.runtime.ID()))
+}
+
 func (worker *Worker) listOnDiskVMs(ctx context.Context) ([]vmmanager.VMInfo, error) {
 	if worker.runtime.Synthetic() {
 		// There's no on-disk VMs when using synthetic VMs
@@ -958,7 +1064,8 @@ func (worker *Worker) syncOnDiskVMsWithInventory(ctx context.Context, vmInfos []
 			// On-disk VM doesn't exist on the controller nor in the Worker's VM manager,
 			// stop it (if applicable) and delete it
 			if vmInfo.Running {
-				_, _, err := worker.runtime.Cmd(ctx, worker.logger, "stop", vmInfo.Name)
+				_, _, err := worker.runtime.Cmd(ctx, worker.logger, "stop", "--timeout",
+					strconv.FormatUint(uint64(worker.vmStopTimeoutSeconds), 10), vmInfo.Name)
 				if err != nil {
 					worker.logger.Warnf("failed to stop")
 				}
@@ -973,7 +1080,8 @@ func (worker *Worker) syncOnDiskVMsWithInventory(ctx context.Context, vmInfos []
 			// but we've lost track of it, so shut it down (if applicable)
 			// and report the error (if not failed yet)
 			if vmInfo.Running {
-				_, _, err := worker.runtime.Cmd(ctx, worker.logger, "stop", vmInfo.Name)
+				_, _, err := worker.runtime.Cmd(ctx, worker.logger, "stop", "--timeout",
+					strconv.FormatUint(uint64(worker.vmStopTimeoutSeconds), 10), vmInfo.Name)
 				if err != nil {
 					worker.logger.Warnf("failed to stop")
 				}

@@ -13,13 +13,13 @@ import (
 func TestGuestAgentTransportOnlyForTart(t *testing.T) {
 	odn := ondiskname.New("vm", "uid", 0)
 
-	tartWorker := &Worker{runtime: runtime.NewTart()}
+	tartWorker := &Worker{runtime: runtime.NewTart(0)}
 	WithGuestAgentTransport()(tartWorker)
 	require.True(t, tartWorker.capabilities().Has(v1.WorkerCapabilityGuestAgentTransport))
 	require.IsType(t, dialer.DialFunc(nil), tartWorker.vmDialer(odn))
 
 	// Without the option the worker keeps dialing over the network
-	networkWorker := &Worker{runtime: runtime.NewTart()}
+	networkWorker := &Worker{runtime: runtime.NewTart(0)}
 	require.False(t, networkWorker.capabilities().Has(v1.WorkerCapabilityGuestAgentTransport))
 	require.Nil(t, networkWorker.vmDialer(odn))
 

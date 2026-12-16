@@ -2,6 +2,7 @@ package v1
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -9,6 +10,8 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 )
+
+var errSoftnetBridgedConflict = errors.New("cannot combine Softnet and bridged networking")
 
 // Meta is a common set of fields that apply to all resources managed by the Controller.
 type Meta struct {
@@ -33,11 +36,12 @@ type VM struct {
 	CPU             uint64          `json:"cpu,omitempty"`
 	Memory          uint64          `json:"memory,omitempty"`
 	DiskSize        uint64          `json:"diskSize,omitempty"`
+	RootDiskOpts    string          `json:"rootDiskOpts,omitempty"`
 	NetBridged      string          `json:"net-bridged,omitempty"`
 	Headless        bool            `json:"headless,omitempty"`
 	Nested          bool            `json:"nested,omitempty"`
-	NoAudio         bool            `json:"noAudio,omitempty"`
-	NoClipboard     bool            `json:"noClipboard,omitempty"`
+	Audio           bool            `json:"audio,omitempty"`
+	Clipboard       bool            `json:"clipboard,omitempty"`
 
 	VMSpec
 	VMSpecReadOnly
@@ -178,6 +182,26 @@ func (vm *VM) IsScheduled() bool {
 }
 
 func (vm *VM) Validate() error {
+	if vm.SoftnetEnabled() && vm.NetBridged != "" {
+		return errSoftnetBridgedConflict
+	}
+
+	return vm.validateSpec()
+}
+
+func (vm *VM) validateSpec() error {
+	if vm.StartupScript != nil {
+		if err := vm.StartupScript.Transport.Validate(); err != nil {
+			return err
+		}
+
+		// Tart Guest Agent transport is only supported on the Tart runtime
+		if vm.StartupScript.Transport == VMScriptTransportTartGuestAgent && vm.Runtime != RuntimeTart {
+			return fmt.Errorf("runtime %q does not support startup script transport %q",
+				vm.Runtime, vm.StartupScript.Transport)
+		}
+	}
+
 	unsupportedFieldError := func(field string) error {
 		return fmt.Errorf("runtime %q does not support field %q", vm.Runtime, field)
 	}
@@ -202,9 +226,76 @@ func (vm *VM) Validate() error {
 		if vm.Suspendable {
 			return unsupportedFieldError("suspendable")
 		}
+		if vm.USBAccessories {
+			return unsupportedFieldError("usbAccessories")
+		}
+		if vm.RootDiskOpts != "" {
+			return unsupportedFieldError("rootDiskOpts")
+		}
+	}
+
+	if vm.WireGuard != nil {
+		if !vm.SoftnetEnabled() {
+			return errors.New("WireGuard configuration requires Softnet")
+		}
+
+		return vm.WireGuard.Validate()
 	}
 
 	return nil
+}
+
+func (vm *VM) ValidateSpecUpdate(requested *VM) error {
+	if err := requested.validateSpec(); err != nil {
+		return err
+	}
+
+	// Enable for optimistic concurrency control based on the "uid" field
+	if requested.UID != "" && requested.UID != vm.UID {
+		return errors.New("VM UID does not match")
+	}
+
+	// The network and power state checks below apply only when adding or reconfiguring a tunnel
+	if requested.WireGuard != nil && !SemanticallyEqual(vm.WireGuard, requested.WireGuard) {
+		if vm.NetBridged != "" {
+			return errSoftnetBridgedConflict
+		}
+
+		if !vm.SoftnetEnabled() || requested.PowerState != PowerStateRunning {
+			return errors.New("WireGuard configuration requires a running or pending Softnet VM")
+		}
+	}
+
+	return nil
+}
+
+func (vm *VM) ValidateStateUpdate(report *VM) error {
+	// A stale report can clear the gateway even after the configuration has been removed
+	if vm.WireGuard != nil || vm.ObservedWireGuard != nil {
+		switch {
+		case vm.Worker == "":
+			return errors.New("VM has no assigned worker")
+		case report.Worker != vm.Worker:
+			return errors.New("VM worker does not match")
+		case report.Generation != vm.Generation:
+			return errors.New("VM generation does not match")
+		}
+	}
+
+	observed := report.ObservedWireGuard
+	if observed == nil {
+		return nil
+	}
+
+	// The worker may repeat the last observation until Softnet confirms removal
+	if vm.ObservedWireGuard != nil && *observed == *vm.ObservedWireGuard {
+		return nil
+	}
+	if vm.WireGuard == nil {
+		return errors.New("VM has no WireGuard configuration")
+	}
+
+	return observed.Validate()
 }
 
 type VMSpec struct {
@@ -226,6 +317,7 @@ type VMSpec struct {
 	// so this field defaults to that when not set.
 	Runtime Runtime `json:"runtime,omitempty"`
 
+	WireGuard            *WireGuardSpec `json:"wireGuard,omitempty"`
 	HostProcesses        []HostProcess  `json:"hostProcesses,omitempty"`
 	Endpoints            []EndpointSpec `json:"endpoints,omitempty"`
 	NetSoftnetDeprecated bool           `json:"net-softnet,omitempty"` //nolint:tagliatelle // legacy JSON key
@@ -233,6 +325,7 @@ type VMSpec struct {
 	NetSoftnetAllow      []string       `json:"netSoftnetAllow,omitempty"`
 	NetSoftnetBlock      []string       `json:"netSoftnetBlock,omitempty"`
 	Suspendable          bool           `json:"suspendable,omitempty"`
+	USBAccessories       bool           `json:"usbAccessories,omitempty"`
 	PowerState           PowerState     `json:"powerState,omitempty"`
 }
 
@@ -264,6 +357,8 @@ type VMSpecReadOnly struct {
 }
 
 type VMState struct {
+	ObservedWireGuard *WireGuardStatus `json:"observedWireGuard,omitempty"`
+
 	// ObservedGeneration corresponds to the Generation of VM specification
 	// on which the worker had acted upon.
 	ObservedGeneration uint64 `json:"observedGeneration"`
@@ -415,6 +510,25 @@ const (
 type VMScript struct {
 	ScriptContent string            `json:"script_content,omitempty"`
 	Env           map[string]string `json:"env,omitempty"`
+
+	// Transport defaults to SSH when omitted.
+	Transport VMScriptTransport `json:"transport,omitempty"`
+}
+
+type VMScriptTransport string
+
+const (
+	VMScriptTransportSSH            VMScriptTransport = "ssh"
+	VMScriptTransportTartGuestAgent VMScriptTransport = "tart-guest-agent"
+)
+
+func (transport VMScriptTransport) Validate() error {
+	switch transport {
+	case "", VMScriptTransportSSH, VMScriptTransportTartGuestAgent:
+		return nil
+	default:
+		return fmt.Errorf("unsupported startup script transport %q", transport)
+	}
 }
 
 func (vm VM) TerminalState() bool {

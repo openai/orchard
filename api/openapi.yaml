@@ -305,7 +305,24 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/VMSpec'
+              type: object
+              allOf:
+                - $ref: '#/components/schemas/VMSpec'
+              required: [powerState]
+              properties:
+                name:
+                  $ref: '#/components/schemas/VMMeta/properties/name'
+                uid:
+                  type: string
+                  nullable: true
+                  description: VM identity for a conditional update.
+                generation:
+                  type: integer
+                  format: uint64
+                  minimum: 0
+                  maximum: 18446744073709551615
+                  nullable: true
+                  description: VM generation for a conditional update.
       responses:
         '200':
           description: VM object was successfully updated
@@ -314,9 +331,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/VM'
         '400':
-          description: Invalid VM specification
+          description: Invalid request body or VM specification
         '404':
           description: VM resource with the given name doesn't exist
+        '412':
+          description: >-
+            UID or generation differs from the current VM, or the VM cannot
+            accept the requested configuration
     delete:
       summary: "Delete a VM"
       tags:
@@ -380,12 +401,17 @@ paths:
           type: string
     get:
       summary: "Port-forward to a VM using WebSocket protocol"
+      description: |
+        Connect to a VM's TCP port, a declared host process, or its Tart Guest Agent.
+        Specify exactly one of `port`, `hostProcess`, or `target=tart-guest-agent`.
+
+        Connecting to Tart Guest Agent requires either the `compute:write` or `compute:connect:tart-guest-agent` role.
       tags:
         - vms
       parameters:
         - in: query
           name: port
-          description: VM's TCP port number to connect to
+          description: VM's TCP port number to connect to; mutually exclusive with `hostProcess` and `target`.
           schema:
             type: integer
             minimum: 1
@@ -393,9 +419,16 @@ paths:
           required: false
         - in: query
           name: hostProcess
-          description: Name of a host process declared in the VM's `hostProcesses` field; mutually exclusive with `port`.
+          description: Name of a host process declared in the VM's `hostProcesses` field; mutually exclusive with `port` and `target`.
           schema:
             type: string
+          required: false
+        - in: query
+          name: target
+          description: Forward to the specified target; mutually exclusive with `port` and `hostProcess`.
+          schema:
+            type: string
+            enum: [tart-guest-agent]
           required: false
         - in: query
           name: wait
@@ -420,7 +453,7 @@ paths:
             type: string
       responses:
         '400':
-          description: Invalid or ambiguous port-forward target specified
+          description: Invalid query parameter or ambiguous port-forward target specified
         '404':
           description: VM or requested host process doesn't exist
         '503':
@@ -439,33 +472,11 @@ paths:
       parameters:
         - in: query
           name: command
-          description: |
-            Command to execute.
-
-            Required when starting a new exec session. May be omitted when reconnecting to an
-            existing session identified by the `session` parameter.
+          description: Command to execute.
           schema:
             type: string
             minLength: 1
-          required: false
-        - in: query
-          name: session
-          description: |
-            Optional stable exec session identifier. When present, websocket disconnects detach
-            from the command instead of terminating it, and later requests with the same VM name
-            and session id may reconnect and request buffered history.
-          schema:
-            type: string
-            minLength: 1
-          required: false
-        - in: query
-          name: cmux_session_id
-          description: |
-            Compatibility alias for `session`. Prefer `session` for new Orchard clients.
-          schema:
-            type: string
-            minLength: 1
-          required: false
+          required: true
         - in: query
           name: interactive
           description: |
@@ -568,9 +579,7 @@ paths:
         '400':
           description: Invalid parameters were supplied
         '404':
-          description: VM resource with the given name or reconnectable exec session doesn't exist
-        '409':
-          description: Reconnectable exec session already exists with different options
+          description: VM resource with the given name doesn't exist
         '503':
           description: Controller failed to establish a connection with the VM
   /vms/{name}/ip:
@@ -637,10 +646,16 @@ components:
           type: string
           description: VM name
           example: macos-tahoe-base
+        uid:
+          type: string
+          minLength: 1
+          description: Controller-assigned identity of this VM
         generation:
-          type: number
-          description: Incremented by the controller each time a VM's specification changes
-          readOnly: true
+          type: integer
+          format: uint64
+          minimum: 0
+          maximum: 18446744073709551615
+          description: Controller-assigned generation of this VM
     VMSpec:
       title: Virtual Machine Specification
       type: object
@@ -692,10 +707,16 @@ components:
           type: number
           description: Disk size for this VM
           example: 100
+        rootDiskOpts:
+          type: string
+          description: |
+            Options for the VM's root disk, passed as the `--root-disk-opts` command-line argument to `tart run`.
+            Only supported by the Tart runtime. This field cannot be changed after the VM is created.
+          example: sync=fsync
         endpoints:
           type: array
           description: |
-            TCP services inside the VM to expose through TCP ports on the Orchard
+            TCP or UDP services inside the VM to expose through ports on the Orchard
             Worker. The worker ports assigned to the endpoints are reported in
             `observedEndpoints`.
             Endpoint ports listen on all worker network interfaces. Use firewall
@@ -729,6 +750,8 @@ components:
             - "192.168.0.0/24"
           items:
             type: string
+        wireGuard:
+          $ref: '#/components/schemas/WireGuardSpec'
         netSoftnetBlock:
           type: array
           description: |
@@ -741,6 +764,15 @@ components:
             - "66.66.0.0/16"
           items:
             type: string
+        usbAccessories:
+          type: boolean
+          description: |
+            Whether to enable USB accessories in a Tart VM. When disabled, the worker
+            passes `--no-usb-accessories` to `tart run`. Requires a Tart version that supports
+            this flag. Native Mac input remains available where supported.
+            Changing this setting restarts the VM and is not supported for
+            suspendable VMs.
+          default: false
         suspendable:
           type: boolean
           description: |
@@ -766,13 +798,17 @@ components:
           type: boolean
           description: Enable nested virtualization
           default: false
-        noAudio:
+        audio:
           type: boolean
-          description: Whether to disable audio pass-through to the host
+          description: |
+            Whether to enable audio pass-through to the host for a Tart VM.
+            Disabled by default. This field cannot be changed after the VM is created.
           default: false
-        noClipboard:
+        clipboard:
           type: boolean
-          description: Whether to disable clipboard sharing between host and guest
+          description: |
+            Whether to enable clipboard sharing between host and guest for a Tart VM.
+            Disabled by default. This field cannot be changed after the VM is created.
           default: false
         username:
           type: string
@@ -784,8 +820,16 @@ components:
           default: admin
         startup_script:
           type: object
-          description: Startup script to run after the VM boots and becomes accessible via SSH
+          description: Startup script to run after the VM boots
           properties:
+            transport:
+              type: string
+              description: |
+                Transport used to execute the startup script.
+                Omitted or empty values use SSH.
+                `tart-guest-agent` is supported only with the Tart runtime.
+              enum: [ "", ssh, tart-guest-agent ]
+              default: ssh
             script_content:
               type: string
             env:
@@ -943,7 +987,7 @@ components:
           type: integer
           minimum: 1
           maximum: 65535
-          description: TCP port inside the contextual VM.
+          description: Port inside the contextual VM, using the endpoint's protocol.
     PortRange:
       title: Port range
       type: object
@@ -967,15 +1011,22 @@ components:
     EndpointSpec:
       title: Endpoint specification
       type: object
-      description: A desired worker TCP endpoint backed by a connection target.
+      description: A desired worker TCP or UDP endpoint backed by a connection target.
       required:
         - name
+        - protocol
         - target
       properties:
         name:
           type: string
           minLength: 1
           description: Stable endpoint identifier, unique within `endpoints`.
+        protocol:
+          type: string
+          enum: [ tcp, udp ]
+          description: |
+            Transport protocol for both the worker socket and the VM target.
+            TCP and UDP endpoints can use the same port number but must have different names.
         target:
           $ref: '#/components/schemas/ConnectionTarget'
         workerPortRange:
@@ -991,23 +1042,28 @@ components:
       description: Current observation for a desired endpoint.
       required:
         - name
+        - protocol
         - state
       properties:
         name:
           type: string
           minLength: 1
           description: Stable endpoint identifier matching the desired endpoint.
+        protocol:
+          type: string
+          enum: [ tcp, udp ]
+          description: Endpoint transport protocol.
         workerPort:
           type: integer
           minimum: 1
           maximum: 65535
-          description: TCP port assigned to this endpoint on the Orchard Worker.
+          description: Port assigned to this endpoint on the Orchard Worker for its protocol.
         state:
           type: string
           enum: [ listening, error ]
           description: |
-            Exposure state. `listening` means that the worker TCP port is bound; it
-            does not imply that the service inside the VM is healthy or accepting connections.
+            Exposure state. `listening` means that the worker socket is bound; it
+            does not imply that the service inside the VM is healthy or responding.
         message:
           type: string
           description: Human-readable detail, primarily populated when `state` is `error`.
@@ -1045,6 +1101,72 @@ components:
             `ORCHARD_*` variables take precedence over values supplied here.
           additionalProperties:
             type: string
+    WireGuardSpec:
+      type: object
+      nullable: true
+      description: |
+        WireGuard tunnel with one peer and one IPv4 prefix. Requires Softnet
+        to be enabled. Omit `peers` or use `[]` to remove the peer; omit
+        `wireGuard` or use `null` on PUT to remove the tunnel.
+        Tunnel traffic bypasses `netSoftnetAllow` and `netSoftnetBlock` rules.
+        See `observedWireGuard` for the generated public key and UDP port.
+      required: [address, routes]
+      properties:
+        mtu:
+          type: integer
+          minimum: 68
+          maximum: 65475
+          description: Optional inner IPv4 MTU for the tunnel route, in bytes.
+          example: 1380
+        peers:
+          type: array
+          default: []
+          maxItems: 1
+          items:
+            type: object
+            required: [publicKey, endpoint, allowedIPs]
+            properties:
+              publicKey:
+                type: string
+                description: Base64-encoded 32-byte WireGuard public key
+              endpoint:
+                type: string
+                example: "192.0.2.1:51820"
+                description: Peer's unicast IPv4 address and UDP port.
+              persistentKeepaliveSeconds:
+                type: integer
+                minimum: 0
+                maximum: 65535
+                default: 0
+                description: >-
+                  Periodic keepalive interval in seconds. Zero disables
+                  persistent keepalive.
+              allowedIPs:
+                type: array
+                minItems: 1
+                maxItems: 1
+                description: The same canonical IPv4 prefix as routes.
+                items:
+                  type: string
+                  example: "10.77.0.0/24"
+        address:
+          type: string
+          format: ipv4
+          description: |
+            IPv4 overlay address for guest traffic inside the tunnel. A peer
+            prefix may cover this address, which remains reserved for the VM.
+        routes:
+          type: array
+          minItems: 1
+          maxItems: 1
+          description: >-
+            Prefix reserved for the tunnel, including after peer withdrawal.
+          items:
+            type: string
+            description: >-
+              Canonical IPv4 prefix other than /0. Must not overlap the VM
+              subnet.
+            example: "10.77.0.0/24"
     VMState:
       title: Virtual Machine State
       type: object
@@ -1059,9 +1181,31 @@ components:
         worker:
           type: string
           description: Worker on which the VM was assigned to
+        restart_count:
+          type: integer
+          minimum: 0
+          description: >-
+            Number of times the controller has restarted the VM. Omitted at
+            zero.
         observedGeneration:
           type: number
           description: Corresponds to the `Generation` value on which the worker had acted upon
+        observedWireGuard:
+          type: object
+          readOnly: true
+          description: >-
+            Public key and UDP listening port of the VM's Mac-side WireGuard
+            gateway, as reported by the worker.
+          required: [publicKey, listenPort]
+          properties:
+            publicKey:
+              type: string
+              description: Base64-encoded public key of the Mac-side gateway
+            listenPort:
+              type: integer
+              minimum: 1
+              maximum: 65535
+              description: Actual UDP port selected by the operating system.
         observedEndpoints:
           type: array
           readOnly: true
@@ -1086,19 +1230,11 @@ components:
       oneOf:
         - $ref: '#/components/schemas/ExecClientFrameStdin'
         - $ref: '#/components/schemas/ExecClientFrameResize'
-        - $ref: '#/components/schemas/ExecClientFrameHistory'
-        - $ref: '#/components/schemas/ExecClientFrameAck'
-        - $ref: '#/components/schemas/ExecClientFrameDetach'
-        - $ref: '#/components/schemas/ExecClientFrameClose'
       discriminator:
         propertyName: type
         mapping:
           stdin: '#/components/schemas/ExecClientFrameStdin'
           resize: '#/components/schemas/ExecClientFrameResize'
-          history: '#/components/schemas/ExecClientFrameHistory'
-          ack: '#/components/schemas/ExecClientFrameAck'
-          detach: '#/components/schemas/ExecClientFrameDetach'
-          close: '#/components/schemas/ExecClientFrameClose'
     ExecClientFrameStdin:
       description: Send bytes to the process standard input
       type: object
@@ -1132,56 +1268,6 @@ components:
         terminal:
           rows: 40
           cols: 120
-    ExecClientFrameHistory:
-      description: Request buffered output strictly newer than the supplied watermark
-      type: object
-      required: [ type, watermark ]
-      properties:
-        type:
-          type: string
-          enum: [ history ]
-        watermark:
-          type: integer
-          format: int64
-          minimum: 0
-      example:
-        type: history
-        watermark: 42
-    ExecClientFrameAck:
-      description: Acknowledge that output has been durably consumed through the supplied watermark
-      type: object
-      required: [ type, watermark ]
-      properties:
-        type:
-          type: string
-          enum: [ ack ]
-        watermark:
-          type: integer
-          format: int64
-          minimum: 0
-      example:
-        type: ack
-        watermark: 42
-    ExecClientFrameDetach:
-      description: Detach this websocket while leaving the remote command running
-      type: object
-      required: [ type ]
-      properties:
-        type:
-          type: string
-          enum: [ detach ]
-      example:
-        type: detach
-    ExecClientFrameClose:
-      description: Close the reconnectable exec session and terminate the remote command
-      type: object
-      required: [ type ]
-      properties:
-        type:
-          type: string
-          enum: [ close ]
-      example:
-        type: close
     ExecControllerFrame:
       description: WebSocket frame from Orchard Controller to the Orchard Client
       oneOf:
@@ -1189,7 +1275,6 @@ components:
         - $ref: '#/components/schemas/ExecControllerFrameStderr'
         - $ref: '#/components/schemas/ExecControllerFrameExit'
         - $ref: '#/components/schemas/ExecControllerFrameError'
-        - $ref: '#/components/schemas/ExecControllerFrameNoMoreHistory'
       discriminator:
         propertyName: type
         mapping:
@@ -1197,7 +1282,6 @@ components:
           stderr: '#/components/schemas/ExecControllerFrameStderr'
           exit: '#/components/schemas/ExecControllerFrameExit'
           error: '#/components/schemas/ExecControllerFrameError'
-          no_more_history: '#/components/schemas/ExecControllerFrameNoMoreHistory'
     ExecControllerFrameStdout:
       description: Standard output from the process
       type: object
@@ -1210,10 +1294,6 @@ components:
           type: string
           format: byte
           description: Base64-encoded standard output bytes from the process
-        watermark:
-          type: integer
-          format: int64
-          description: Monotonic output watermark present on reconnectable sessions
       example:
         type: stdout
         data: aGVsbG8K
@@ -1229,10 +1309,6 @@ components:
           type: string
           format: byte
           description: Base64-encoded standard error bytes from the process
-        watermark:
-          type: integer
-          format: int64
-          description: Monotonic output watermark present on reconnectable sessions
       example:
         type: stderr
         data: aGVsbG8K
@@ -1252,10 +1328,6 @@ components:
               type: integer
               format: int32
               description: Process exit code
-        watermark:
-          type: integer
-          format: int64
-          description: Monotonic output watermark present on reconnectable sessions
       example:
         type: exit
         exit:
@@ -1271,28 +1343,9 @@ components:
         error:
           type: string
           description: Error message text
-        watermark:
-          type: integer
-          format: int64
-          description: Monotonic output watermark present on reconnectable sessions
       example:
         type: error
         error: Failed to establish SSH connection to a VM
-    ExecControllerFrameNoMoreHistory:
-      description: Marker indicating that the requested replay range has been fully sent
-      type: object
-      required: [ type, watermark ]
-      properties:
-        type:
-          type: string
-          enum: [ no_more_history ]
-        watermark:
-          type: integer
-          format: int64
-          description: Highest watermark known to the exec session at the time of replay
-      example:
-        type: no_more_history
-        watermark: 42
     ExecTerminalSize:
       description: Pseudo-terminal size
       type: object

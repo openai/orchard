@@ -91,6 +91,7 @@ func runGetVM(cmd *cobra.Command, args []string) error {
 	}
 
 	table.AddRow("Disk size", diskSize)
+	table.AddRow("Root disk options", nonEmptyOrNone(vm.RootDiskOpts))
 
 	table.AddRow("Softnet enabled", vm.NetSoftnetDeprecated || vm.NetSoftnet)
 	table.AddRow("Softnet allowed CIDRs", strings.Join(vm.NetSoftnetAllow, "\n"))
@@ -98,10 +99,11 @@ func runGetVM(cmd *cobra.Command, args []string) error {
 	table.AddRow("Bridged networking interface", nonEmptyOrNone(vm.NetBridged))
 	table.AddRow("Headless mode", vm.Headless)
 	table.AddRow("Nested virtualization", vm.Nested)
-	table.AddRow("Audio disabled", vm.NoAudio)
-	table.AddRow("Clipboard sharing disabled", vm.NoClipboard)
+	table.AddRow("Audio enabled", vm.Audio)
+	table.AddRow("Clipboard sharing enabled", vm.Clipboard)
 	table.AddRow("Status", vm.Status)
 	table.AddRow("Status message", vm.StatusMessage)
+	table.AddRow("Conditions", nonEmptyOrNone(v1.ConditionsHumanize(vm.Conditions)))
 	table.AddRow("Assigned worker", nonEmptyOrNone(vm.Worker))
 
 	table.AddRow("Restart policy", vm.RestartPolicy)

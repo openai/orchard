@@ -38,8 +38,9 @@ type VM struct {
 
 	wg *sync.WaitGroup
 
-	stopMtx  sync.Mutex
-	stopDone chan error
+	stopMtx            sync.Mutex
+	stopDone           chan error
+	stopTimeoutSeconds uint16
 
 	dialer dialer.Dialer
 
@@ -57,6 +58,7 @@ func NewVM(
 	dialer dialer.Dialer,
 	softnetPolicyUpdates bool,
 	logger *zap.SugaredLogger,
+	stopTimeoutSeconds uint16,
 ) *VM {
 	vmContext, vmContextCancel := context.WithCancel(context.Background())
 
@@ -75,7 +77,8 @@ func NewVM(
 		ctx:    vmContext,
 		cancel: vmContextCancel,
 
-		wg: &sync.WaitGroup{},
+		wg:                 &sync.WaitGroup{},
+		stopTimeoutSeconds: stopTimeoutSeconds,
 
 		dialer:               dialer,
 		softnetPolicyUpdates: softnetPolicyUpdates,
@@ -305,6 +308,14 @@ func (vm *VM) run(ctx context.Context, eventStreamer *client.EventStreamer) {
 	defer vm.ConditionsSet().RemoveAll(v1.ConditionTypeRunning, v1.ConditionTypeSuspending)
 
 	resource := vm.Resource()
+
+	// In case WireGuard tunnel is requested, ensure that we can actually provide it
+	if resource.WireGuard != nil && !vm.softnetPolicyUpdates {
+		vm.SetErr(fmt.Errorf("WireGuard requires the Softnet control channel"))
+
+		return
+	}
+
 	if err := vm.HostProcessSet().Start(ctx, resource.HostProcesses); err != nil {
 		vm.SetErr(fmt.Errorf("failed to start host processes: %w", err))
 
@@ -356,6 +367,10 @@ func (vm *VM) run(ctx context.Context, eventStreamer *client.EventStreamer) {
 		runArgs = append(runArgs, fmt.Sprintf("--net-bridged=%s", resource.NetBridged))
 	}
 
+	if resource.RootDiskOpts != "" {
+		runArgs = append(runArgs, fmt.Sprintf("--root-disk-opts=%s", resource.RootDiskOpts))
+	}
+
 	if resource.Headless {
 		runArgs = append(runArgs, "--no-graphics")
 	}
@@ -364,12 +379,16 @@ func (vm *VM) run(ctx context.Context, eventStreamer *client.EventStreamer) {
 		runArgs = append(runArgs, "--nested")
 	}
 
-	if resource.NoAudio {
+	if !resource.Audio {
 		runArgs = append(runArgs, "--no-audio")
 	}
 
-	if resource.NoClipboard {
+	if !resource.Clipboard {
 		runArgs = append(runArgs, "--no-clipboard")
+	}
+
+	if !resource.USBAccessories {
+		runArgs = append(runArgs, "--no-usb-accessories")
 	}
 
 	if resource.Suspendable {
@@ -486,7 +505,8 @@ func (vm *VM) Stop() <-chan error {
 	go func() {
 		if ctx.Err() == nil {
 			// Try to gracefully terminate the VM.
-			_, _, _ = Tart(context.WithoutCancel(ctx), zap.NewNop().Sugar(), "stop", "--timeout", "5", vm.id())
+			_, _, _ = Tart(context.WithoutCancel(ctx), zap.NewNop().Sugar(), "stop", "--timeout",
+				strconv.FormatUint(uint64(vm.stopTimeoutSeconds), 10), vm.id())
 		}
 
 		// Cancellation requests shutdown; it does not establish completion.
@@ -538,8 +558,8 @@ func (vm *VM) RunShutdownScript(ctx context.Context) error {
 		vm.logger.Debugf("shutdown script: %s", line)
 	}
 
-	return vm.Shell(ctx, resource.Username, resource.Password, resource.ShutdownScript.ScriptContent,
-		resource.ShutdownScript.Env, consumeLine, vm.dialer, vm.IP)
+	return vm.ShellScript(ctx, resource.Username, resource.Password, resource.ShutdownScript,
+		consumeLine, vm.dialer, vm.IP)
 }
 
 func (vm *VM) Delete() error {

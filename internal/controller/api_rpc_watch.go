@@ -16,6 +16,10 @@ import (
 
 //nolint:protogetter // Preserve the original host-process wire conversion.
 func (controller *Controller) rpcWatch(ctx *gin.Context) responder.Responder {
+	if responder := controller.authorize(ctx, v1.ServiceAccountRoleComputeWrite); responder != nil {
+		return responder
+	}
+
 	// Retrieve and parse path and query parameters
 	workerName := ctx.Query("workerName")
 
@@ -71,6 +75,12 @@ func (controller *Controller) rpcWatch(ctx *gin.Context) responder.Responder {
 						watchInstruction.PortForwardAction.Target.HostProcess = &v1.PortForwardTargetHostProcess{
 							VMUID: hostProcess.VmUid,
 							Name:  hostProcess.Name,
+						}
+					}
+
+					if tartGuestAgent := target.GetTartGuestAgent(); tartGuestAgent != nil {
+						watchInstruction.PortForwardAction.Target.TartGuestAgent = &v1.PortForwardTargetTartGuestAgent{
+							VMUID: tartGuestAgent.VmUid,
 						}
 					}
 				} else {

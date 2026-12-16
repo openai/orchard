@@ -33,8 +33,9 @@ type VM struct {
 
 	wg *sync.WaitGroup
 
-	stopMtx  sync.Mutex
-	stopDone chan error
+	stopMtx            sync.Mutex
+	stopDone           chan error
+	stopTimeoutSeconds uint16
 
 	dialer dialer.Dialer
 
@@ -47,6 +48,7 @@ func NewVM(
 	vmPullTimeHistogram metric.Float64Histogram,
 	dialer dialer.Dialer,
 	logger *zap.SugaredLogger,
+	stopTimeoutSeconds uint16,
 ) *VM {
 	vmContext, vmContextCancel := context.WithCancel(context.Background())
 
@@ -62,7 +64,8 @@ func NewVM(
 		ctx:    vmContext,
 		cancel: vmContextCancel,
 
-		wg: &sync.WaitGroup{},
+		wg:                 &sync.WaitGroup{},
+		stopTimeoutSeconds: stopTimeoutSeconds,
 
 		dialer: dialer,
 
@@ -129,6 +132,14 @@ func (vm *VM) SetResource(vmResource v1.VM) {
 }
 
 func (vm *VM) UpdateSoftnetPolicy(context.Context, []string, []string) error {
+	return errors.ErrUnsupported
+}
+
+func (vm *VM) SetWireGuard(context.Context, v1.WireGuardSpec) (*v1.WireGuardStatus, error) {
+	return nil, errors.ErrUnsupported
+}
+
+func (vm *VM) ClearWireGuard(context.Context) error {
 	return errors.ErrUnsupported
 }
 
@@ -281,7 +292,8 @@ func (vm *VM) Stop() <-chan error {
 	go func() {
 		if ctx.Err() == nil {
 			// Try to gracefully terminate the VM.
-			_, _, _ = Vetu(context.WithoutCancel(ctx), zap.NewNop().Sugar(), "stop", "--timeout", "5", vm.id())
+			_, _, _ = Vetu(context.WithoutCancel(ctx), zap.NewNop().Sugar(), "stop", "--timeout",
+				strconv.FormatUint(uint64(vm.stopTimeoutSeconds), 10), vm.id())
 		}
 
 		// Cancellation requests shutdown; it does not establish completion.
@@ -333,8 +345,8 @@ func (vm *VM) RunShutdownScript(ctx context.Context) error {
 		vm.logger.Debugf("shutdown script: %s", line)
 	}
 
-	return vm.Shell(ctx, resource.Username, resource.Password, resource.ShutdownScript.ScriptContent,
-		resource.ShutdownScript.Env, consumeLine, vm.dialer, vm.IP)
+	return vm.ShellScript(ctx, resource.Username, resource.Password, resource.ShutdownScript,
+		consumeLine, vm.dialer, vm.IP)
 }
 
 func (vm *VM) Delete() error {

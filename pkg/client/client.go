@@ -99,22 +99,23 @@ func New(opts ...Option) (*Client, error) {
 		}
 	}
 
-	// Instantiate the HTTP client
-	transport := &http.Transport{
-		TLSClientConfig: client.tlsConfig,
-	}
+	if client.httpClient == nil {
+		transport := &http.Transport{
+			TLSClientConfig: client.tlsConfig,
+		}
 
-	if client.dialer != nil {
-		transport.DialContext = client.dialer.DialContext
-	}
+		if client.dialer != nil {
+			transport.DialContext = client.dialer.DialContext
+		}
 
-	client.httpClient = &http.Client{
-		// The default is zero, which means no timeout, which means that
-		// the requests may hang indefinitely. See [1] for more details.
-		//
-		// [1]: https://github.com/cirruslabs/orchard/issues/152#issuecomment-1927091747
-		Timeout:   defaultHTTPTimeout,
-		Transport: transport,
+		client.httpClient = &http.Client{
+			// The default is zero, which means no timeout, which means that
+			// the requests may hang indefinitely. See [1] for more details.
+			//
+			// [1]: https://github.com/cirruslabs/orchard/issues/152#issuecomment-1927091747
+			Timeout:   defaultHTTPTimeout,
+			Transport: transport,
+		}
 	}
 
 	url, err := url.Parse(client.address)
@@ -175,8 +176,10 @@ func (client *Client) configureFromDefaultContext() error {
 	}
 
 	client.address = defaultContext.URL
-	client.serviceAccountName = defaultContext.ServiceAccountName
-	client.serviceAccountToken = defaultContext.ServiceAccountToken
+	if client.serviceAccountName == "" && client.serviceAccountToken == "" {
+		client.serviceAccountName = defaultContext.ServiceAccountName
+		client.serviceAccountToken = defaultContext.ServiceAccountToken
+	}
 
 	if client.trustedCertificate == nil {
 		client.trustedCertificate, err = defaultContext.TrustedCertificate()
@@ -331,6 +334,10 @@ func (client *Client) wsRequestRaw(
 	if err != nil {
 		if resp != nil {
 			_ = resp.Body.Close()
+
+			if resp.StatusCode != http.StatusSwitchingProtocols {
+				err = errors.Join(&APIError{StatusCode: resp.StatusCode}, err)
+			}
 
 			if resp.StatusCode == http.StatusNotFound {
 				err = fmt.Errorf("%w (are you sure this VM exists on the controller?)", err)

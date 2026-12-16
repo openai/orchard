@@ -70,6 +70,7 @@ func (controller *Controller) createVM(ctx *gin.Context) responder.Responder {
 	vm.Generation = 0
 	vm.ObservedGeneration = 0
 	vm.ObservedEndpoints = nil
+	vm.ObservedWireGuard = nil
 	vm.Conditions = []v1.Condition{
 		{
 			Type:  v1.ConditionTypeScheduled,
@@ -172,7 +173,12 @@ func (controller *Controller) updateVMSpec(ctx *gin.Context) responder.Responder
 		return responder
 	}
 
-	var userVM v1.VM
+	// Allow for optimistic concurrency control by detecting the presence of a "generation" field
+	var userVM struct {
+		v1.VM
+
+		Generation *uint64 `json:"generation"`
+	}
 
 	if err := ctx.ShouldBindJSON(&userVM); err != nil {
 		return responder.JSON(http.StatusBadRequest, NewErrorResponse("invalid JSON was provided"))
@@ -200,6 +206,12 @@ func (controller *Controller) updateVMSpec(ctx *gin.Context) responder.Responder
 			return responder
 		}
 
+		// Enable for optimistic concurrency control based on the "generation" field
+		if userVM.Generation != nil && *userVM.Generation != dbVM.Generation {
+			return responder.JSON(http.StatusPreconditionFailed, NewErrorResponse("VM generation "+
+				"does not match"))
+		}
+
 		// Changes to host processes require an additional role
 		//nolint:staticcheck // Preserve the original explicit VMSpec comparison.
 		if !dbVM.VMSpec.HostProcessesEqual(userVM.VMSpec) {
@@ -219,7 +231,7 @@ func (controller *Controller) updateVMSpec(ctx *gin.Context) responder.Responder
 				"and \"runtime\" fields cannot be modified"))
 		}
 
-		if err := userVM.Validate(); err != nil {
+		if err := dbVM.ValidateSpecUpdate(&userVM.VM); err != nil {
 			return responder.JSON(http.StatusPreconditionFailed, NewErrorResponse("%v", err))
 		}
 
@@ -242,6 +254,10 @@ func (controller *Controller) updateVMSpec(ctx *gin.Context) responder.Responder
 		}
 		if dbVM.Suspendable && dbVM.NetSoftnet != userVM.NetSoftnet {
 			return responder.JSON(http.StatusPreconditionFailed, NewErrorResponse("\"netSoftnet\" cannot be "+
+				"toggled for suspendable VMs"))
+		}
+		if dbVM.Suspendable && dbVM.USBAccessories != userVM.USBAccessories {
+			return responder.JSON(http.StatusPreconditionFailed, NewErrorResponse("\"usbAccessories\" cannot be "+
 				"toggled for suspendable VMs"))
 		}
 
@@ -316,9 +332,17 @@ func (controller *Controller) updateVMState(ctx *gin.Context) responder.Responde
 			return responder
 		}
 
+		if dbVM.UID != userVM.UID || dbVM.RestartCount != userVM.RestartCount {
+			return responder.Error(storepkg.ErrNotFound)
+		}
+
 		if dbVM.TerminalState() && dbVM.Status != userVM.Status {
 			return responder.JSON(http.StatusPreconditionFailed,
 				NewErrorResponse("cannot update status for a VM in a terminal state"))
+		}
+
+		if err := dbVM.ValidateStateUpdate(&userVM); err != nil {
+			return responder.JSON(http.StatusPreconditionFailed, NewErrorResponse("%v", err))
 		}
 
 		if userVM.Status == v1.VMStatusRunning && dbVM.StartedAt.IsZero() {

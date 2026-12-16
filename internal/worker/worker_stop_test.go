@@ -61,6 +61,7 @@ func (vm *delayedStopVM) Start(streamer *client.EventStreamer) {
 	v1.ConditionsSet(&vm.conditions, v1.Condition{
 		Type: v1.ConditionTypeRunning, State: v1.ConditionStateTrue,
 	})
+	streamer.Stream(v1.Event{Kind: v1.EventKindLogLine, Payload: "started"})
 	_ = streamer.Close()
 }
 
@@ -245,6 +246,7 @@ func TestSyncVMsWaitsForVMShutdown(t *testing.T) {
 			manager := vmmanager.New()
 			manager.Put(vm.OnDiskName(), vm)
 			worker := &Worker{name: "test-worker", client: apiClient, vmm: manager, logger: zap.NewNop().Sugar()}
+			WithSynthetic()(worker)
 			updated := make(chan v1.VM, 1)
 			finished := make(chan error, 1)
 

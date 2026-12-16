@@ -14,12 +14,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/cirruslabs/chacha/pkg/localnetworkhelper"
-	"github.com/cirruslabs/chacha/pkg/privdrop"
 	"github.com/cirruslabs/orchard/internal/bootstraptoken"
 	"github.com/cirruslabs/orchard/internal/dialer"
 	"github.com/cirruslabs/orchard/internal/echoserver"
+	"github.com/cirruslabs/orchard/internal/localnetworkhelper"
 	"github.com/cirruslabs/orchard/internal/netconstants"
+	"github.com/cirruslabs/orchard/internal/privdrop"
 	"github.com/cirruslabs/orchard/internal/worker"
 	"github.com/cirruslabs/orchard/pkg/client"
 	v1 "github.com/cirruslabs/orchard/pkg/resource/v1"
@@ -49,6 +49,7 @@ var guestAgentTransport bool
 var username string
 var addressPprof string
 var debug bool
+var experimentalVMStopTimeout uint16
 
 // Hidden flags
 var synthetic bool
@@ -93,6 +94,9 @@ func newRunCommand() *cobra.Command {
 			"Tart Guest Agent instead of the network, so the worker needs no macOS Local Network "+
 			"permission; every VM image must run the Tart Guest Agent")
 	cmd.Flags().BoolVar(&debug, "debug", false, "enable debug logging")
+	cmd.Flags().Uint16Var(&experimentalVMStopTimeout, "experimental-vm-stop-timeout",
+		worker.DefaultVMStopTimeoutSeconds,
+		"seconds to wait for graceful shutdown of Tart and Vetu VMs before forceful termination")
 
 	// Hidden flags
 	cmd.Flags().BoolVar(&synthetic, "synthetic", false,
@@ -112,6 +116,7 @@ func runWorker(cmd *cobra.Command, args []string) (err error) {
 		worker.WithName(name),
 		worker.WithLabels(labels),
 		worker.WithDefaultCPUAndMemory(defaultCPU, defaultMemory),
+		worker.WithVMStopTimeout(experimentalVMStopTimeout),
 	}
 
 	if guestAgentTransport {

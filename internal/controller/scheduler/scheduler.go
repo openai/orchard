@@ -343,7 +343,8 @@ NextVM:
 					return ErrWorkerSchedulingSkipped
 				}
 
-				if !compatibleArchAndRuntime(unscheduledVM, *currentWorker) {
+				if !compatibleArchAndRuntime(unscheduledVM, *currentWorker) ||
+					!currentWorker.Labels.Contains(unscheduledVM.Labels) {
 					return ErrWorkerSchedulingSkipped
 				}
 
@@ -562,10 +563,12 @@ func (scheduler *Scheduler) deleteExpiredVM(txn storepkg.Transaction, vm v1.VM) 
 func (scheduler *Scheduler) healthCheckVM(txn storepkg.Transaction, vm v1.VM) error {
 	logger := scheduler.logger.With("vm_name", vm.Name, "vm_uid", vm.UID, "vm_restart_count", vm.RestartCount)
 
-	// Preserve the current endpoint observations for comparison below and reset them,
-	// so every VM transition persisted below discards the stale endpoint observations
+	// Preserve observations for live VM updates and reset them for lifecycle transitions
 	savedObservedEndpoints := vm.ObservedEndpoints
+	savedObservedWireGuard := vm.ObservedWireGuard
+
 	vm.ObservedEndpoints = nil
+	vm.ObservedWireGuard = nil
 
 	// Schedule a VM restart if the restart policy mandates it
 	needsRestart := vm.RestartPolicy == v1.RestartPolicyOnFailure &&
@@ -655,15 +658,19 @@ func (scheduler *Scheduler) healthCheckVM(txn storepkg.Transaction, vm v1.VM) er
 
 		for _, endpoint := range vm.Endpoints {
 			vm.ObservedEndpoints = append(vm.ObservedEndpoints, v1.EndpointStatus{
-				Name:    endpoint.Name,
-				State:   v1.EndpointStateError,
-				Message: "worker doesn't support VM endpoints",
+				Name:     endpoint.Name,
+				Protocol: endpoint.Protocol,
+				State:    v1.EndpointStateError,
+				Message:  "worker doesn't support VM endpoints",
 			})
 		}
 
 		if slices.Equal(savedObservedEndpoints, vm.ObservedEndpoints) {
 			return nil
 		}
+
+		// Preserve WireGuard status because this update only reports endpoint errors
+		vm.ObservedWireGuard = savedObservedWireGuard
 
 		return txn.SetVM(vm)
 	}

@@ -23,15 +23,17 @@ var vmRuntimeRaw string
 var cpu uint64
 var memory uint64
 var diskSize uint64
+var rootDiskOpts string
 var netSoftnet bool
 var netSoftnetAllow []string
 var netSoftnetBlock []string
 var netBridged string
 var headless bool
 var nested bool
-var noAudio bool
-var noClipboard bool
+var audio bool
+var clipboard bool
 var suspendable bool
+var usbAccessories bool
 var username string
 var password string
 var resources map[string]string
@@ -41,6 +43,7 @@ var restartPolicy string
 var startupScript string
 var shutdownScript string
 var shutdownScriptTimeout time.Duration
+var startupScriptTransport string
 var hostDirsRaw []string
 var imagePullPolicy string
 var ttl time.Duration
@@ -66,6 +69,8 @@ func newCreateVMCommand() *cobra.Command {
 	command.Flags().Uint64Var(&memory, "memory", 8*1024, "megabytes of memory to use")
 	command.Flags().Uint64Var(&diskSize, "disk-size", 0, "resize the VMs disk to the specified size in GB "+
 		"(no resizing is done by default and VM's image default size is used)")
+	command.Flags().StringVar(&rootDiskOpts, "root-disk-opts", "", "options for the VM's root disk, "+
+		"see \"tart run\"'s help for \"--root-disk-opts\" for more details, e.g. \"sync=fsync\" (Tart runtime only)")
 	command.Flags().BoolVar(&netSoftnet, "net-softnet", false, "whether to use Softnet network isolation")
 	command.Flags().StringSliceVar(&netSoftnetAllow, "net-softnet-allow", []string{},
 		"comma-separated list of CIDRs to allow the traffic to when using Softnet isolation, see "+
@@ -76,8 +81,9 @@ func newCreateVMCommand() *cobra.Command {
 	command.Flags().StringVar(&netBridged, "net-bridged", "", "whether to use Bridged network mode")
 	command.Flags().BoolVar(&headless, "headless", true, "whether to run without graphics")
 	command.Flags().BoolVar(&nested, "nested", false, "enable nested virtualization")
-	command.Flags().BoolVar(&noAudio, "no-audio", false, "disable audio pass-through to the host")
-	command.Flags().BoolVar(&noClipboard, "no-clipboard", false, "disable clipboard sharing between host and guest")
+	command.Flags().BoolVar(&audio, "audio", false, "enable audio pass-through to the host")
+	command.Flags().BoolVar(&clipboard, "clipboard", false, "enable clipboard sharing between host and guest")
+	command.Flags().BoolVar(&usbAccessories, "usb-accessories", false, "enable USB accessories in a Tart VM")
 	command.Flags().BoolVar(&suspendable, "suspendable", false, "treat the VM as suspendable, "+
 		"disabling certain devices for suspendability support and issuing \"tart suspend\" instead of \"tart stop\" "+
 		"when VM's specification is updated, thus preserving the VM's state between specification generations")
@@ -104,6 +110,9 @@ func newCreateVMCommand() *cobra.Command {
 	command.Flags().DurationVar(&shutdownScriptTimeout, "shutdown-script-timeout", 0,
 		fmt.Sprintf("maximum time to wait for the shutdown script to finish before proceeding with VM "+
 			"deletion anyway (defaults to %s)", v1.DefaultShutdownScriptTimeoutSeconds*time.Second))
+	command.Flags().StringVar(&startupScriptTransport, "startup-script-transport", string(v1.VMScriptTransportSSH),
+		fmt.Sprintf("transport for the startup script: %q or %q (Tart only)",
+			v1.VMScriptTransportSSH, v1.VMScriptTransportTartGuestAgent))
 	command.Flags().StringSliceVar(&hostDirsRaw, "host-dirs", []string{},
 		"directories on the Orchard Worker host to mount to a VM, can be specified multiple times "+
 			"and/or be comma-separated (see \"tart run\"'s --dir argument for syntax)")
@@ -161,11 +170,12 @@ func runCreateVM(cmd *cobra.Command, args []string) error {
 		Meta: v1.Meta{
 			Name: name,
 		},
-		Image:      image,
-		CPU:        cpu,
-		Memory:     memory,
-		DiskSize:   diskSize,
-		TTLSeconds: uint64(ttl.Seconds()),
+		Image:        image,
+		CPU:          cpu,
+		Memory:       memory,
+		DiskSize:     diskSize,
+		RootDiskOpts: rootDiskOpts,
+		TTLSeconds:   uint64(ttl.Seconds()),
 		VMSpec: v1.VMSpec{
 			OS:                   vmOS,
 			Arch:                 vmArch,
@@ -175,21 +185,18 @@ func runCreateVM(cmd *cobra.Command, args []string) error {
 			NetSoftnetAllow:      netSoftnetAllow,
 			NetSoftnetBlock:      netSoftnetBlock,
 			Suspendable:          suspendable,
+			USBAccessories:       usbAccessories,
 		},
 		NetBridged:   netBridged,
 		Headless:     headless,
 		Nested:       nested,
-		NoAudio:      noAudio,
-		NoClipboard:  noClipboard,
+		Audio:        audio,
+		Clipboard:    clipboard,
 		Username:     username,
 		Password:     password,
 		RandomSerial: randomSerial,
 		Labels:       labels,
 		HostDirs:     hostDirs,
-	}
-
-	if err := vm.Validate(); err != nil {
-		return fmt.Errorf("%w: %v", ErrVMFailed, err)
 	}
 
 	// Convert resources
@@ -221,10 +228,12 @@ func runCreateVM(cmd *cobra.Command, args []string) error {
 
 		vm.StartupScript = &v1.VMScript{
 			ScriptContent: string(startupScriptBytes),
+			Transport:     v1.VMScriptTransport(startupScriptTransport),
 		}
 	} else if startupScript != "" {
 		vm.StartupScript = &v1.VMScript{
 			ScriptContent: startupScript,
+			Transport:     v1.VMScriptTransport(startupScriptTransport),
 		}
 	}
 
@@ -246,6 +255,10 @@ func runCreateVM(cmd *cobra.Command, args []string) error {
 
 	if shutdownScriptTimeout > 0 {
 		vm.ShutdownScriptTimeoutSeconds = uint64(shutdownScriptTimeout.Seconds())
+	}
+
+	if err := vm.Validate(); err != nil {
+		return fmt.Errorf("%w: %v", ErrVMFailed, err)
 	}
 
 	client, err := client.New()
