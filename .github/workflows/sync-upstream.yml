@@ -1,7 +1,8 @@
 # Keeps this fork's main up to date with openai/orchard's main.
 #
 # Every day (or on demand) this merges upstream main into a sync-upstream/auto branch, opens
-# or updates a pull request for it, runs CI on it, and merges the pull request once CI passes.
+# or updates a pull request for it, runs CI on it, and merges the pull request once CI's test
+# jobs pass (Lint is advisory: our newer golangci-lint flags upstream's own code).
 # A merge that conflicts, a CI failure or a push GitHub refuses opens (or updates) an issue
 # labelled sync-upstream instead, so a person resolves it by hand.
 #
@@ -155,8 +156,19 @@ jobs:
             exit 0
           fi
           gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" --interval 60 > /dev/null || true
-          conclusion=$(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json conclusion --jq .conclusion)
-          echo "CI run $run_id: $conclusion"
+          # Only the test jobs decide. Lint runs a newer golangci-lint than upstream does, so it
+          # flags upstream's own new code on nearly every sync; that's upstream's to lint.
+          gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json jobs \
+            --jq '.jobs[] | select(.name | startswith("Test")) | "\(.name)\t\(.conclusion)"' > "$RUNNER_TEMP/jobs.tsv"
+          cat "$RUNNER_TEMP/jobs.tsv"
+          if [ ! -s "$RUNNER_TEMP/jobs.tsv" ]; then
+            conclusion=missing
+          elif cut -f2 "$RUNNER_TEMP/jobs.tsv" | grep -qv '^success$'; then
+            conclusion=failure
+          else
+            conclusion=success
+          fi
+          echo "CI run $run_id: tests $conclusion"
           echo "conclusion=$conclusion" >> "$GITHUB_OUTPUT"
   land:
     name: Merge the sync pull request
