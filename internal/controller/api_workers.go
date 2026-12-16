@@ -121,6 +121,38 @@ func (controller *Controller) updateWorker(ctx *gin.Context) responder.Responder
 	})
 }
 
+//nolint:ireturn // Worker handlers return the controller's common response interface.
+func (controller *Controller) heartbeatWorker(ctx *gin.Context) responder.Responder {
+	if responder := controller.authorize(ctx, v1.ServiceAccountRoleComputeWrite); responder != nil {
+		return responder
+	}
+
+	var heartbeat v1.WorkerHeartbeat
+	if err := ctx.ShouldBindJSON(&heartbeat); err != nil {
+		return responder.JSON(http.StatusBadRequest, NewErrorResponse("invalid JSON was provided"))
+	}
+	if heartbeat.MachineID == nil || heartbeat.LastSeen.IsZero() {
+		return responder.JSON(http.StatusBadRequest, NewErrorResponse("machine_id and last_seen are required"))
+	}
+
+	return controller.storeUpdate(func(txn storepkg.Transaction) responder.Responder {
+		worker, err := txn.GetWorker(ctx.Param("name"))
+		if err != nil {
+			return responder.Error(err)
+		}
+		if worker.MachineID != *heartbeat.MachineID {
+			return responder.JSON(http.StatusConflict, NewErrorResponse("worker belongs to a different machine"))
+		}
+
+		worker.LastSeen = heartbeat.LastSeen
+		if err := txn.SetWorker(*worker); err != nil {
+			return responder.Error(err)
+		}
+
+		return responder.Code(http.StatusOK)
+	})
+}
+
 func (controller *Controller) getWorker(ctx *gin.Context) responder.Responder {
 	if responder := controller.authorize(ctx, v1.ServiceAccountRoleComputeRead); responder != nil {
 		return responder

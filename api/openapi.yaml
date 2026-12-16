@@ -169,6 +169,43 @@ paths:
           description: Worker resource was successfully deleted
         '404':
           description: Worker resource with the given name doesn't exist
+  /workers/{name}/heartbeat:
+    parameters:
+      - in: path
+        name: name
+        required: true
+        schema:
+          type: string
+    put:
+      summary: "Refresh an existing worker's last seen time"
+      description: Available when the controller advertises the worker-heartbeat capability. Requires the `compute:write` role.
+      tags:
+        - workers
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [machine_id, last_seen]
+              properties:
+                machine_id:
+                  type: string
+                  description: Must match the ID supplied at registration, including an empty ID.
+                last_seen:
+                  type: string
+                  format: date-time
+      responses:
+        '200':
+          description: The controller updated only the worker's last seen time
+        '400':
+          description: Invalid or missing heartbeat fields
+        '401':
+          description: Missing or insufficient credentials
+        '404':
+          description: Worker resource with the given name doesn't exist
+        '409':
+          description: The registered worker belongs to a different machine
   /workers/{name}/port-forward:
     parameters:
       - in: path

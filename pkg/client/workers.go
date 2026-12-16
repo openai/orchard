@@ -58,6 +58,11 @@ func (service *WorkersService) Update(ctx context.Context, worker v1.Worker) (*v
 	return &worker, nil
 }
 
+func (service *WorkersService) Heartbeat(ctx context.Context, name string, heartbeat v1.WorkerHeartbeat) error {
+	return service.client.request(ctx, http.MethodPut, fmt.Sprintf("workers/%s/heartbeat", url.PathEscape(name)),
+		heartbeat, nil, nil)
+}
+
 func (service *WorkersService) Delete(ctx context.Context, name string) error {
 	err := service.client.request(ctx, http.MethodDelete, fmt.Sprintf("workers/%s", url.PathEscape(name)),
 		nil, nil, nil)
