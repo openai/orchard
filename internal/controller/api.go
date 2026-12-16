@@ -115,6 +115,9 @@ func (controller *Controller) initAPI() *gin.Engine {
 	v1.PUT("/workers/:name", func(c *gin.Context) {
 		controller.updateWorker(c).Respond(c)
 	})
+	v1.PUT("/workers/:name/heartbeat", func(c *gin.Context) {
+		controller.heartbeatWorker(c).Respond(c)
+	})
 	v1.GET("/workers/:name", func(c *gin.Context) {
 		controller.getWorker(c).Respond(c)
 	})

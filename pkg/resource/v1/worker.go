@@ -2,6 +2,13 @@ package v1
 
 import "time"
 
+//nolint:tagliatelle // Match the Worker fields on the wire.
+type WorkerHeartbeat struct {
+	// Registration permits an empty ID. A heartbeat must still supply it.
+	MachineID *string   `json:"machine_id"`
+	LastSeen  time.Time `json:"last_seen"`
+}
+
 type Worker struct {
 	// LastSeen is set by the Worker and is used by the Controller
 	// to track unhealthy Workers.

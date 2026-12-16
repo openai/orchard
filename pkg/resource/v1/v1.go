@@ -526,6 +526,7 @@ const (
 	ControllerCapabilityRPCV1           ControllerCapability = "rpc-v1"
 	ControllerCapabilityRPCV2           ControllerCapability = "rpc-v2"
 	ControllerCapabilityVMStateEndpoint ControllerCapability = "vm-state-endpoint"
+	ControllerCapabilityWorkerHeartbeat ControllerCapability = "worker-heartbeat"
 )
 
 type ControllerCapabilities []ControllerCapability

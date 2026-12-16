@@ -94,3 +94,26 @@ func TestMissingWorkerPathDoesNotUpdateBodyIdentity(t *testing.T) {
 		return nil
 	}))
 }
+
+func TestWorkerHeartbeatRequiresComputeWrite(t *testing.T) {
+	for _, test := range []struct {
+		role v1.ServiceAccountRole
+		want int
+	}{
+		{v1.ServiceAccountRoleComputeRead, http.StatusUnauthorized},
+		{v1.ServiceAccountRoleComputeWrite, http.StatusBadRequest},
+	} {
+		t.Run(string(test.role), func(t *testing.T) {
+			response := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(response)
+			ctx.Set(ctxServiceAccountKey, &v1.ServiceAccount{Roles: []v1.ServiceAccountRole{test.role}})
+			// Only a writer should reach input validation.
+			ctx.Request = httptest.NewRequestWithContext(t.Context(), http.MethodPut,
+				"/workers/build-node-01/heartbeat", bytes.NewBufferString("{"))
+
+			controller := Controller{}
+			controller.heartbeatWorker(ctx).Respond(ctx)
+			require.Equal(t, test.want, response.Code)
+		})
+	}
+}

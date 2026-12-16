@@ -23,6 +23,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/samber/lo"
 	"github.com/samber/mo"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"golang.org/x/net/http2"
@@ -36,6 +37,7 @@ import (
 const (
 	recoveryTestWorkerName = "worker-a"
 	recoveryTestVMUID      = "running-vm-uid"
+	recoveryTestWorkerPath = "/v1/workers/" + recoveryTestWorkerName
 	recoveryTestVMsPath    = "/v1/vms"
 	recoveryTestWatchPath  = "/v1/rpc/watch"
 	recoveryTestInfoPath   = "/v1/controller/info"
@@ -191,7 +193,6 @@ func TestRunNewSessionReconcilesVMsOnlyAfterWorkerRegistration(t *testing.T) {
 	onDiskName := ondiskname.New("orphaned-vm", startupTestVMUID, 0).String()
 	script, commandsPath := fakeTartInventoryScript(t, onDiskName)
 	var commandsAtRegistration atomic.Value
-	var vmListings atomic.Int32
 
 	worker := newWorkerWithFakeTart(t, script,
 		func(writer http.ResponseWriter, request *http.Request) bool {
@@ -206,8 +207,7 @@ func TestRunNewSessionReconcilesVMsOnlyAfterWorkerRegistration(t *testing.T) {
 
 				return true
 			}
-			// Heartbeats register too. Only the first registration gates reconciliation.
-			commandsAtRegistration.CompareAndSwap(nil, string(commands))
+			commandsAtRegistration.Store(string(commands))
 
 			var workerResource v1.Worker
 			if err := json.NewDecoder(request.Body).Decode(&workerResource); err != nil {
@@ -218,17 +218,6 @@ func TestRunNewSessionReconcilesVMsOnlyAfterWorkerRegistration(t *testing.T) {
 			}
 
 			writeRecoveryTestJSON(t, writer, workerResource)
-
-			return true
-		},
-		// Startup reconciliation lists the controller's VMs once. Fail the next
-		// listing, which is the session's first VM sync, to end the session.
-		func(writer http.ResponseWriter, request *http.Request) bool {
-			if request.URL.Path != recoveryTestVMsPath || vmListings.Add(1) == 1 {
-				return false
-			}
-
-			writer.WriteHeader(http.StatusInternalServerError)
 
 			return true
 		},
@@ -364,10 +353,28 @@ func TestWorkerNameLabel(t *testing.T) {
 }
 
 func TestWorkerRecoversControllerSessionWithoutDeletingRunningVM(t *testing.T) {
+	t.Run("legacy update", func(t *testing.T) {
+		testWorkerRecovery(t, false)
+	})
+	t.Run("heartbeat endpoint", func(t *testing.T) {
+		testWorkerRecovery(t, true)
+	})
+}
+
+func testWorkerRecovery(t *testing.T, heartbeatEndpoint bool) {
 	firstHeartbeat := make(chan struct{})
 	reregistered := make(chan struct{})
+	var firstHeartbeatOnce sync.Once
+	var machineID atomic.Value
 	var registrations atomic.Int32
 	var watches atomic.Int32
+
+	caps := v1.ControllerCapabilities{v1.ControllerCapabilityRPCV2}
+	heartbeatPath := recoveryTestWorkerPath
+	if heartbeatEndpoint {
+		caps = append(caps, v1.ControllerCapabilityWorkerHeartbeat)
+		heartbeatPath += "/heartbeat"
+	}
 
 	vmResource := v1.VM{
 		Meta:   v1.Meta{Name: "running-vm"},
@@ -389,20 +396,33 @@ func TestWorkerRecoversControllerSessionWithoutDeletingRunningVM(t *testing.T) {
 				return
 			}
 
-			// The first session registers and then heartbeats through
-			// registration, so the third request is the re-registration.
-			switch registrations.Add(1) {
-			case 2:
-				close(firstHeartbeat)
-			case 3:
+			machineID.Store(workerResource.MachineID)
+			if registrations.Add(1) == 2 {
 				close(reregistered)
 			}
 
 			writeRecoveryTestJSON(t, writer, workerResource)
 		case request.Method == http.MethodGet && request.URL.Path == recoveryTestInfoPath:
-			writeRecoveryTestJSON(t, writer, v1.ControllerInfo{
-				Capabilities: v1.ControllerCapabilities{v1.ControllerCapabilityRPCV2},
-			})
+			writeRecoveryTestJSON(t, writer, v1.ControllerInfo{Capabilities: caps})
+		case !heartbeatEndpoint && request.Method == http.MethodGet && request.URL.Path == recoveryTestWorkerPath:
+			writeRecoveryTestJSON(t, writer, v1.Worker{Name: recoveryTestWorkerName, SchedulingPaused: true})
+		case request.Method == http.MethodPut && request.URL.Path == heartbeatPath:
+			var workerResource v1.Worker
+			if err := json.NewDecoder(request.Body).Decode(&workerResource); err != nil {
+				t.Errorf("failed to decode worker heartbeat: %v", err)
+				return
+			}
+
+			assert.False(t, workerResource.LastSeen.IsZero(), "heartbeat must refresh LastSeen")
+			if heartbeatEndpoint && workerResource.MachineID != machineID.Load() {
+				t.Error("heartbeat must carry the registered machine ID")
+			}
+			if !heartbeatEndpoint {
+				assert.True(t, workerResource.SchedulingPaused, "legacy heartbeat must preserve the pause state")
+			}
+
+			firstHeartbeatOnce.Do(func() { close(firstHeartbeat) })
+			writeRecoveryTestJSON(t, writer, workerResource)
 		case request.Method == http.MethodGet && request.URL.Path == recoveryTestVMsPath:
 			writeRecoveryTestJSON(t, writer, []v1.VM{})
 		case request.URL.Path == recoveryTestWatchPath:
@@ -422,7 +442,7 @@ func TestWorkerRecoversControllerSessionWithoutDeletingRunningVM(t *testing.T) {
 	t.Cleanup(worker.pollTicker.Stop)
 	worker.vmm.Put(ondiskname.NewFromResource(vmResource), recoveredVM)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 
 	runResult := make(chan error, 1)
@@ -437,12 +457,22 @@ func TestWorkerRecoversControllerSessionWithoutDeletingRunningVM(t *testing.T) {
 			registrations.Load(), watches.Load())
 	}
 
+	select {
+	case <-firstHeartbeat:
+	default:
+		t.Fatal("worker re-registered before completing its first heartbeat")
+	}
 	require.True(t, worker.vmm.Exists(ondiskname.NewFromResource(vmResource)))
 	require.False(t, recoveredVM.stopped.Load(), "controller recovery must not stop a running VM")
 	require.False(t, recoveredVM.deleted.Load(), "controller recovery must not delete a running VM")
 
 	cancel()
-	require.ErrorIs(t, <-runResult, context.Canceled)
+	select {
+	case err := <-runResult:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not stop after cancellation")
+	}
 }
 
 func handleRecoveryTestWatch(
@@ -462,16 +492,17 @@ func handleRecoveryTestWatch(
 	}
 	defer connection.CloseNow()
 
+	// The hijacked HTTP request context stays live until this handler returns.
 	if watches.Add(1) == 1 {
 		select {
 		case <-firstHeartbeat:
-		case <-request.Context().Done():
+		case <-t.Context().Done():
 			return
 		}
 
 		select {
 		case <-conditionsSeen:
-		case <-request.Context().Done():
+		case <-t.Context().Done():
 			return
 		}
 
@@ -479,7 +510,7 @@ func handleRecoveryTestWatch(
 		return
 	}
 
-	<-request.Context().Done()
+	<-t.Context().Done()
 }
 
 func TestRPCWatchReconnectBackoff(t *testing.T) {
@@ -582,6 +613,10 @@ func testWorkerBacksOffPersistentRPCWatchFailure(t *testing.T, useRPCV2 bool, cl
 				info.Capabilities = v1.ControllerCapabilities{v1.ControllerCapabilityRPCV2}
 			}
 			writeRecoveryTestJSON(t, writer, info)
+		case request.Method == http.MethodGet && request.URL.Path == recoveryTestWorkerPath:
+			writeRecoveryTestJSON(t, writer, v1.Worker{Meta: v1.Meta{Name: recoveryTestWorkerName}})
+		case request.Method == http.MethodPut && request.URL.Path == recoveryTestWorkerPath:
+			writeRecoveryTestJSON(t, writer, v1.Worker{Meta: v1.Meta{Name: recoveryTestWorkerName}})
 		case request.Method == http.MethodGet && request.URL.Path == recoveryTestVMsPath:
 			writeRecoveryTestJSON(t, writer, []v1.VM{})
 		case request.URL.Path == recoveryTestWatchPath:

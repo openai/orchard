@@ -262,13 +262,12 @@ func (worker *Worker) runNewSession(ctx context.Context, onWatchHealthy func()) 
 		return nil
 	}
 
-	if err := worker.registerWorker(subCtx); err != nil {
+	machineID, err := worker.registerWorker(subCtx)
+	if err != nil {
 		worker.logger.Warnf("failed to register worker: %v", err)
 
 		return nil
 	}
-
-	worker.logger.Infof("registered worker %s", worker.name)
 
 	info, err := worker.client.Controller().Info(ctx)
 	if err != nil {
@@ -316,7 +315,7 @@ func (worker *Worker) runNewSession(ctx context.Context, onWatchHealthy func()) 
 
 	group.Go(func() error {
 		for {
-			if err := worker.updateWorker(sessionCtx); err != nil {
+			if err := worker.updateWorker(sessionCtx, machineID, info.Capabilities); err != nil {
 				return fmt.Errorf("failed to update worker resource: %w", err)
 			}
 
@@ -443,10 +442,10 @@ func (worker *Worker) trackRecoveredVMs(now time.Time) map[ondiskname.OnDiskName
 	return worker.recoveredVMs
 }
 
-func (worker *Worker) registerWorker(ctx context.Context) error {
+func (worker *Worker) registerWorker(ctx context.Context) (string, error) {
 	platformUUID, err := platform.MachineID()
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	_, err = worker.client.Workers().Create(ctx, v1.Worker{
@@ -465,17 +464,35 @@ func (worker *Worker) registerWorker(ctx context.Context) error {
 			v1.WorkerCapabilities{v1.WorkerCapabilityVMEndpoints}, nil),
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
 
-	return nil
+	worker.logger.Infof("registered worker %s", worker.name)
+
+	return platformUUID, nil
 }
 
-func (worker *Worker) updateWorker(ctx context.Context) error {
-	// Use the registration upsert, which only updates worker-owned fields,
-	// instead of a read-modify-write of the worker resource that could revert
-	// a concurrent "orchard pause worker" or "orchard resume worker".
-	if err := worker.registerWorker(ctx); err != nil {
+func (worker *Worker) updateWorker(ctx context.Context, machineID string, caps v1.ControllerCapabilities) error {
+	if caps.Has(v1.ControllerCapabilityWorkerHeartbeat) {
+		heartbeat := v1.WorkerHeartbeat{MachineID: &machineID, LastSeen: time.Now()}
+		if err := worker.client.Workers().Heartbeat(ctx, worker.name, heartbeat); err != nil {
+			return fmt.Errorf("%w: failed to send worker heartbeat: %w", ErrPollFailed, err)
+		}
+
+		return nil
+	}
+
+	// Older controllers require a full worker update, which can race with pause and resume.
+	workerResource, err := worker.client.Workers().Get(ctx, worker.name)
+	if err != nil {
+		return fmt.Errorf("%w: failed to retrieve worker from the API: %v", ErrPollFailed, err)
+	}
+
+	worker.logger.Debugf("got worker from the API")
+
+	workerResource.LastSeen = time.Now()
+
+	if _, err := worker.client.Workers().Update(ctx, *workerResource); err != nil {
 		return fmt.Errorf("%w: failed to update worker in the API: %v", ErrPollFailed, err)
 	}
 
