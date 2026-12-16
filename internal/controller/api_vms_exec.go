@@ -69,7 +69,7 @@ func (controller *Controller) execVMLegacy(
 	waitContext, waitContextCancel := context.WithTimeout(ctx, time.Duration(wait)*time.Second)
 	defer waitContextCancel()
 
-	vm, responderImpl := controller.waitForVM(waitContext, name)
+	vm, responderImpl := controller.waitForVMWithUID(waitContext, name, ctx.Param("uid"))
 	if responderImpl != nil {
 		return responderImpl
 	}
@@ -78,7 +78,7 @@ func (controller *Controller) execVMLegacy(
 		ctx,
 		waitContext,
 		vm,
-		execSessionKey{vmName: name},
+		execSessionKey{vmName: name, vmUID: vm.UID},
 		spec,
 		runCommand,
 		nil,
@@ -116,10 +116,14 @@ func (controller *Controller) execVMReconnectable(
 	runCommand string,
 	wait uint64,
 ) responder.Responder {
-	key := execSessionKey{
-		vmName:    name,
-		sessionID: sessionID,
+	// Resolve before looking up a session: a session ID is scoped to an incarnation.
+	waitContext, waitContextCancel := context.WithTimeout(ctx, time.Duration(wait)*time.Second)
+	defer waitContextCancel()
+	vm, responderImpl := controller.waitForVMWithUID(waitContext, name, ctx.Param("uid"))
+	if responderImpl != nil {
+		return responderImpl
 	}
+	key := execSessionKey{vmName: name, vmUID: vm.UID, sessionID: sessionID}
 
 	session, ok := controller.execSessions.get(key)
 	if ok {
@@ -131,14 +135,6 @@ func (controller *Controller) execVMReconnectable(
 		if spec.command == "" {
 			return responder.JSON(http.StatusNotFound,
 				NewErrorResponse("exec session %q does not exist", sessionID))
-		}
-
-		waitContext, waitContextCancel := context.WithTimeout(ctx, time.Duration(wait)*time.Second)
-		defer waitContextCancel()
-
-		vm, responderImpl := controller.waitForVM(waitContext, name)
-		if responderImpl != nil {
-			return responderImpl
 		}
 
 		var err error

@@ -475,6 +475,9 @@ func (controller *Controller) deleteVM(ctx *gin.Context) responder.Responder {
 		if err != nil {
 			return responder.Error(err)
 		}
+		if uid := ctx.Param("uid"); uid != "" && vm.UID != uid {
+			return responder.JSON(http.StatusPreconditionFailed, NewErrorResponse("VM UID does not match"))
+		}
 		if err := storepkg.DeleteVM(txn, *vm); err != nil {
 			return responder.Error(err)
 		}

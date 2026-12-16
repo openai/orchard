@@ -66,3 +66,37 @@ func TestExecSessionBuildsReconnectableQuery(t *testing.T) {
 	require.Equal(t, []string{"7"}, query[waitParameterName])
 	require.Equal(t, []string{"resume-me"}, query["session"])
 }
+
+func TestUIDBoundOperationsFailClosedOnLegacyController(t *testing.T) {
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	devClient, err := New(WithAddress(server.URL))
+	require.NoError(t, err)
+	require.Error(t, devClient.VMs().DeleteWithUID(t.Context(), "vm", ""))
+	require.Empty(t, paths)
+	require.Error(t, devClient.VMs().DeleteWithUID(t.Context(), "vm", "12345678-1234-4234-8234-123456789abc"))
+	conn, err := devClient.VMs().ExecSession(t.Context(), "vm", ExecSessionOptions{Command: "id", ExpectedUID: "12345678-1234-4234-8234-123456789abc", Session: "shared"})
+	require.Error(t, err)
+	require.Nil(t, conn)
+	require.Equal(t, []string{"/v1/vms/vm/uid/12345678-1234-4234-8234-123456789abc", "/v1/vms/vm/uid/12345678-1234-4234-8234-123456789abc/exec"}, paths)
+}
+
+func TestUIDBoundOperationsRejectMalformedUIDWithoutRequest(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("invalid UID must never reach the server")
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	devClient, err := New(WithAddress(server.URL))
+	require.NoError(t, err)
+	for _, uid := range []string{".", "..", "../..", "a/b", "%2e%2e", " ", "not-a-uuid"} {
+		require.Error(t, devClient.VMs().DeleteWithUID(t.Context(), "vm", uid))
+		conn, err := devClient.VMs().ExecSession(t.Context(), "vm", ExecSessionOptions{Command: "id", ExpectedUID: uid})
+		require.Error(t, err)
+		require.Nil(t, conn)
+	}
+}

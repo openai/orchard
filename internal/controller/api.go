@@ -172,6 +172,12 @@ func (controller *Controller) initAPI() *gin.Engine {
 	v1.GET("/vms/:name/port-forward", func(c *gin.Context) {
 		controller.portForwardVM(c).Respond(c)
 	})
+	v1.GET("/vms/:name/uid/:uid/exec", func(c *gin.Context) {
+		controller.execVM(c).Respond(c)
+	})
+	v1.DELETE("/vms/:name/uid/:uid", func(c *gin.Context) {
+		controller.deleteVM(c).Respond(c)
+	})
 	v1.GET("/vms/:name/exec", func(c *gin.Context) {
 		controller.execVM(c).Respond(c)
 	})
