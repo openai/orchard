@@ -103,11 +103,11 @@ func TestDeleteVMUIDChecksInsideMutation(t *testing.T) {
 	require.Equal(t, http.StatusOK, uidCall(t, "", "", controller.deleteVM))
 }
 
-func TestExecVMUIDRejectsReplacementBeforeSessionLookup(t *testing.T) {
+func TestExecVMUIDRejectsReplacementBeforeConnecting(t *testing.T) {
 	db := &uidTestStore{vm: uidVM("replacement")}
-	// Nil SSH clients and registry ensure a mismatch cannot reach either path.
+	// Nil SSH clients ensure a mismatch cannot reach the guest.
 	controller := &Controller{store: db, logger: zap.NewNop().Sugar()}
-	for _, query := range []string{"command=id", "command=id&session=shared", "session=shared"} {
+	for _, query := range []string{"command=id", "command=id&workdir=/tmp"} {
 		require.Equal(t, http.StatusPreconditionFailed, uidCall(t, "old", query, controller.execVM))
 	}
 }
@@ -135,29 +135,6 @@ func TestResolvedVMRemainsUIDPinnedAfterReplacement(t *testing.T) {
 	require.Nil(t, response)
 	require.Equal(t, "old", vm.UID)
 	require.Equal(t, "replacement", db.vm.UID)
-}
-
-func TestExecSessionRegistrySeparatesVMIncarnations(t *testing.T) {
-	registry := newExecSessionRegistry()
-	oldKey := execSessionKey{vmName: "vm", vmUID: "old", sessionID: "shared"}
-	newKey := execSessionKey{vmName: "vm", vmUID: "replacement", sessionID: "shared"}
-	oldSession, _, err := registry.getOrCreate(t.Context(), oldKey, func() (*execSession, error) {
-		return newManualExecSessionForTest(oldKey, registry), nil
-	})
-	require.NoError(t, err)
-	_, ok := registry.get(newKey)
-	require.False(t, ok)
-	newSession, created, err := registry.getOrCreate(t.Context(), newKey, func() (*execSession, error) {
-		return newManualExecSessionForTest(newKey, registry), nil
-	})
-	require.NoError(t, err)
-	require.True(t, created)
-	registry.remove(oldKey, oldSession)
-	retained, ok := registry.get(newKey)
-	require.True(t, ok)
-	require.Same(t, newSession, retained)
-	oldSession.cancel()
-	newSession.cancel()
 }
 
 func TestUIDRoutesRefuseWorkerAccounts(t *testing.T) {

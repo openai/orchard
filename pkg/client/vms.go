@@ -17,6 +17,21 @@ import (
 
 var errExpectedVMUIDRequired = errors.New("expected VM UID is required")
 
+type PortForwardTarget string
+
+const (
+	PortForwardTargetTartGuestAgent PortForwardTarget = "tart-guest-agent"
+)
+
+func (target PortForwardTarget) Validate() error {
+	switch target {
+	case PortForwardTargetTartGuestAgent:
+		return nil
+	default:
+		return fmt.Errorf("unsupported port-forward target %q", target)
+	}
+}
+
 type VMsService struct {
 	client *Client
 }
@@ -62,7 +77,6 @@ type ExecSessionOptions struct {
 	Env         map[string]string
 	Workdir     string
 	WaitSeconds uint16
-	Session     string
 }
 
 func (service *VMsService) Create(ctx context.Context, vm *v1.VM) error {
@@ -200,6 +214,19 @@ func (service *VMsService) PortForwardHostProcess(
 		})
 }
 
+func (service *VMsService) PortForwardTarget(
+	ctx context.Context,
+	name string,
+	target PortForwardTarget,
+	waitSeconds uint16,
+) (net.Conn, error) {
+	return service.client.wsRequest(ctx, fmt.Sprintf("vms/%s/port-forward", url.PathEscape(name)),
+		map[string]string{
+			"target": string(target),
+			"wait":   strconv.FormatUint(uint64(waitSeconds), 10),
+		})
+}
+
 func (service *VMsService) Exec(
 	ctx context.Context,
 	name string,
@@ -242,9 +269,6 @@ func (service *VMsService) ExecSession(
 	}
 	if options.Workdir != "" {
 		params["workdir"] = options.Workdir
-	}
-	if options.Session != "" {
-		params["session"] = options.Session
 	}
 
 	path := fmt.Sprintf("vms/%s/exec", url.PathEscape(name))

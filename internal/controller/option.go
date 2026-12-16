@@ -66,9 +66,9 @@ func WithWorkerOfflineTimeout(workerOfflineTimeout time.Duration) Option {
 	}
 }
 
-func WithExecSessionRetentionTTL(execSessionRetentionTTL time.Duration) Option {
+func WithWorkersStartPaused() Option {
 	return func(controller *Controller) {
-		controller.execSessionRetentionTTL = execSessionRetentionTTL
+		controller.workersStartPaused = true
 	}
 }
 

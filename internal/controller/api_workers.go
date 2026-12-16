@@ -47,6 +47,7 @@ func (controller *Controller) createWorker(ctx *gin.Context) responder.Responder
 		worker.LastSeen = currentTime
 	}
 	worker.CreatedAt = currentTime
+	worker.SchedulingPaused = worker.SchedulingPaused || controller.workersStartPaused
 
 	return controller.storeUpdate(func(txn storepkg.Transaction) responder.Responder {
 		// In case there already exist a worker with the same name,
@@ -103,13 +104,15 @@ func (controller *Controller) updateWorker(ctx *gin.Context) responder.Responder
 		return responder.JSON(http.StatusBadRequest, NewErrorResponse("invalid JSON was provided"))
 	}
 
-	// The worker updated is the one the body names, so that is the name to check.
-	if responder := controller.authorizeWorkerName(ctx, userWorker.Name); responder != nil {
+	// The worker updated is the one the path names (the body's name is ignored), so that is
+	// the name to check: the check and the update must always name the same worker.
+	name := ctx.Param("name")
+	if responder := controller.authorizeWorkerName(ctx, name); responder != nil {
 		return responder
 	}
 
 	return controller.storeUpdate(func(txn storepkg.Transaction) responder.Responder {
-		dbWorker, err := txn.GetWorker(userWorker.Name)
+		dbWorker, err := txn.GetWorker(name)
 		if err != nil {
 			return responder.Error(err)
 		}

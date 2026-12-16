@@ -137,8 +137,11 @@ func TestWorkerAccountActsOnlyOnItsOwnVMsAndWorker(t *testing.T) {
 			func(c *Controller) func(*gin.Context) responder.Responder { return c.updateWorker }, http.StatusOK},
 		{"pauses another worker", http.MethodPut, "worker-b", `{"name":"worker-b","schedulingPaused":true}`,
 			func(c *Controller) func(*gin.Context) responder.Responder { return c.updateWorker }, http.StatusForbidden},
-		// The handler updates the worker the body names, whatever the path says.
-		{"pauses another worker under its own path", http.MethodPut, "worker-a", `{"name":"worker-b","schedulingPaused":true}`,
+		// The handler updates the worker the path names and ignores the body's name, so this
+		// touches only worker-a (the loop below checks worker-b stays unpaused).
+		{"names another worker in the body under its own path", http.MethodPut, "worker-a", `{"name":"worker-b","schedulingPaused":true}`,
+			func(c *Controller) func(*gin.Context) responder.Responder { return c.updateWorker }, http.StatusOK},
+		{"names itself in the body under another worker's path", http.MethodPut, "worker-b", `{"name":"worker-a","schedulingPaused":true}`,
 			func(c *Controller) func(*gin.Context) responder.Responder { return c.updateWorker }, http.StatusForbidden},
 	} {
 		t.Run(test.name, func(t *testing.T) {

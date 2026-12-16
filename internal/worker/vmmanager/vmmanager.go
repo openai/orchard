@@ -2,6 +2,10 @@ package vmmanager
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/cirruslabs/orchard/internal/worker/endpoint"
 	"github.com/cirruslabs/orchard/internal/worker/hostprocess"
@@ -12,13 +16,25 @@ import (
 )
 
 type VM interface {
+	vmNetwork
+	vmLifecycle
+
 	Resource() v1.VM
 	SetResource(vmResource v1.VM)
-	UpdateSoftnetPolicy(ctx context.Context, allow []string, block []string) error
 	OnDiskName() ondiskname.OnDiskName
 	ImageFQN() *string
-	EndpointSet() *endpoint.Set
 	HostProcessSet() *hostprocess.Set
+}
+
+type vmNetwork interface {
+	UpdateSoftnetPolicy(ctx context.Context, allow []string, block []string) error
+	SetWireGuard(ctx context.Context, wireGuard v1.WireGuardSpec) (*v1.WireGuardStatus, error)
+	ClearWireGuard(ctx context.Context) error
+	EndpointSet() *endpoint.Set
+	IP(ctx context.Context) (string, error)
+}
+
+type vmLifecycle interface {
 	Started() bool
 	Status() v1.VMStatus
 	StatusMessage() string
@@ -28,7 +44,6 @@ type VM interface {
 
 	Start(eventStreamer *client.EventStreamer)
 	Suspend() <-chan error
-	IP(ctx context.Context) (string, error)
 	Stop() <-chan error
 	// RunShutdownScript runs the VM's ShutdownScript (if any) over SSH.
 	//
@@ -91,4 +106,36 @@ func (vmm *VMManager) List() []VM {
 	})
 
 	return vms
+}
+
+// DiskExists checks the directory entries because the runtime inventory can omit unreadable guests.
+func DiskExists(onDiskName ondiskname.OnDiskName, runtimeName string) (bool, error) {
+	runtimeHome, ok := os.LookupEnv(strings.ToUpper(runtimeName) + "_HOME")
+	if !ok {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return false, err
+		}
+
+		runtimeHome = filepath.Join(home, "."+runtimeName)
+	}
+
+	entries, err := os.ReadDir(filepath.Join(runtimeHome, "vms"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	canonical := onDiskName.String()
+	for _, entry := range entries {
+		name, err := ondiskname.Parse(entry.Name())
+		if entry.Name() == canonical || (err == nil && name == onDiskName) {
+			return true, nil
+		}
+	}
+
+	return false, nil
 }

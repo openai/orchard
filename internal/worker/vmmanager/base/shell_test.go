@@ -85,7 +85,7 @@ func (guest *guestSSH) serve(conn net.Conn, config *ssh.ServerConfig) {
 				if req.Type != "shell" {
 					continue
 				}
-				// Shell writes the script and then "exit", the way it would end a login shell.
+				// The caller ends the script with "exit", the way ShellScript ends a login shell.
 				var script []byte
 				buf := make([]byte, 4096)
 				for !strings.HasSuffix(string(script), "\nexit\n") {
@@ -132,7 +132,7 @@ func (guest *guestSSH) run(t *testing.T, password string) error {
 	getIP := func(context.Context) (string, error) { return "192.0.2.1", nil }
 
 	var lines []string
-	err := (&base.VM{}).Shell(ctx, "admin", password, "true", nil,
+	err := (&base.VM{}).Shell(ctx, "admin", password, "true\nexit\n",
 		func(line string) { lines = append(lines, line) }, toGuest, getIP)
 	if err == nil {
 		require.Contains(t, strings.Join(lines, "\n"), "ran")
