@@ -1,0 +1,213 @@
+# Keeps this fork's main up to date with openai/orchard's main.
+#
+# Every day (or on demand) this merges upstream main into a sync-upstream/auto branch, opens
+# or updates a pull request for it, runs CI on it, and merges the pull request once CI's test
+# jobs pass (Lint is advisory: our newer golangci-lint flags upstream's own code).
+# A merge that conflicts, a CI failure or a push GitHub refuses opens (or updates) an issue
+# labelled sync-upstream instead, so a person resolves it by hand.
+#
+# Grove pins a commit of this fork (OrchardForkCommit and go.mod's replace in gm2211/grove), so
+# a sync landing here changes nothing on any machine until grove moves its pin in its own PR.
+#
+# Optional secret SYNC_TOKEN: a fine-grained token for this repository with Contents, Pull
+# requests, Issues and Workflows (read and write). Without it the workflow uses GITHUB_TOKEN,
+# which GitHub never lets push a change to .github/workflows, so an upstream commit that touches
+# a workflow file ends in an issue rather than a sync.
+name: Sync upstream
+
+on:
+  schedule:
+    - cron: "23 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: https://github.com/openai/orchard
+  SYNC_BRANCH: sync-upstream/auto
+
+jobs:
+  merge:
+    name: Merge upstream main
+    if: github.repository == 'gm2211/orchard'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    outputs:
+      status: ${{ steps.merge.outputs.status }}
+      sha: ${{ steps.merge.outputs.sha }}
+      pr: ${{ steps.pr.outputs.number }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
+      - name: Merge
+        id: merge
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "$UPSTREAM"
+          git fetch --no-tags upstream main
+          upstream_sha=$(git rev-parse upstream/main)
+          if git merge-base --is-ancestor "$upstream_sha" HEAD; then
+            echo "main already contains upstream $upstream_sha"
+            echo "status=up-to-date" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git checkout -B "$SYNC_BRANCH"
+          if ! git merge --no-ff --no-edit -m "Merge upstream openai/orchard main (${upstream_sha:0:12})" upstream/main; then
+            git diff --name-only --diff-filter=U > "$RUNNER_TEMP/conflicts.txt"
+            git merge --abort
+            echo "status=conflict" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git push --force origin "$SYNC_BRANCH" 2> "$RUNNER_TEMP/push.err"; then
+            cat "$RUNNER_TEMP/push.err"
+            echo "status=push-refused" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "status=clean" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Open or update the pull request
+        id: pr
+        if: steps.merge.outputs.status == 'clean'
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          number=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&head=${GITHUB_REPOSITORY_OWNER}:${SYNC_BRANCH}&base=main" --jq '.[0].number // empty')
+          if [ -z "$number" ]; then
+            number=$(gh api "repos/$GITHUB_REPOSITORY/pulls" \
+              -f title="Sync with upstream openai/orchard main" \
+              -f head="$SYNC_BRANCH" -f base=main \
+              -f body="Automated merge of openai/orchard main, opened by the sync-upstream workflow. It merges itself once CI passes on this commit; a failure opens a sync-upstream issue." \
+              --jq .number)
+          fi
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+      - name: Report a sync that needs a person
+        if: steps.merge.outputs.status == 'conflict' || steps.merge.outputs.status == 'push-refused'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATUS: ${{ steps.merge.outputs.status }}
+        run: |
+          set -euo pipefail
+          # One open sync-upstream issue at a time: comment on it if it exists, else open it.
+          gh_issue() {
+            gh label create sync-upstream --repo "$GITHUB_REPOSITORY" --color d93f0b \
+              --description "The automatic upstream sync needs a person" 2>/dev/null || true
+            issue=$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&labels=sync-upstream" --jq '.[0].number // empty')
+            if [ -n "$issue" ]; then
+              gh api "repos/$GITHUB_REPOSITORY/issues/$issue/comments" -f body="$1" > /dev/null
+            else
+              gh api "repos/$GITHUB_REPOSITORY/issues" -f title="Upstream sync needs a person" \
+                -f body="$1" -f 'labels[]=sync-upstream' > /dev/null
+            fi
+          }
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [ "$STATUS" = conflict ]; then
+            body=$(printf 'Merging openai/orchard main into main conflicts in:\n\n%s\n\nResolve it by hand: merge upstream/main into a branch, fix the conflicts (keep the fork'"'"'s worker scoping and UID binding), and open a PR.\n\nRun: %s' "$(sed 's/^/- `/; s/$/`/' "$RUNNER_TEMP/conflicts.txt")" "$run_url")
+          else
+            body=$(printf 'The upstream merge is clean, but GitHub refused to push it (usually an upstream change to .github/workflows, which GITHUB_TOKEN may not push). Add a SYNC_TOKEN secret with the Workflows permission, or push the merge by hand.\n\nRun: %s' "$run_url")
+          fi
+          gh_issue "$body"
+        shell: bash
+  ci:
+    name: Run CI on the sync
+    needs: merge
+    if: needs.merge.outputs.status == 'clean'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      actions: write
+      contents: read
+    outputs:
+      conclusion: ${{ steps.wait.outputs.conclusion }}
+    steps:
+      - name: Dispatch CI and wait for it
+        id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.merge.outputs.sha }}
+        run: |
+          set -euo pipefail
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$SYNC_BRANCH"
+          run_id=""
+          for _ in $(seq 1 30); do
+            sleep 10
+            run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --event workflow_dispatch \
+              --branch "$SYNC_BRANCH" --json databaseId,headSha \
+              --jq "map(select(.headSha == \"$SHA\")) | .[0].databaseId // empty")
+            [ -n "$run_id" ] && break
+          done
+          if [ -z "$run_id" ]; then
+            echo "CI run for $SHA never appeared"
+            echo "conclusion=missing" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" --interval 60 > /dev/null || true
+          # Only the test jobs decide. Lint runs a newer golangci-lint than upstream does, so it
+          # flags upstream's own new code on nearly every sync; that's upstream's to lint.
+          gh run view "$run_id" --repo "$GITHUB_REPOSITORY" --json jobs \
+            --jq '.jobs[] | select(.name | startswith("Test")) | "\(.name)\t\(.conclusion)"' > "$RUNNER_TEMP/jobs.tsv"
+          cat "$RUNNER_TEMP/jobs.tsv"
+          if [ ! -s "$RUNNER_TEMP/jobs.tsv" ]; then
+            conclusion=missing
+          elif cut -f2 "$RUNNER_TEMP/jobs.tsv" | grep -qv '^success$'; then
+            conclusion=failure
+          else
+            conclusion=success
+          fi
+          echo "CI run $run_id: tests $conclusion"
+          echo "conclusion=$conclusion" >> "$GITHUB_OUTPUT"
+  land:
+    name: Merge the sync pull request
+    needs: [merge, ci]
+    if: needs.merge.outputs.status == 'clean'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - name: Merge or report
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN || github.token }}
+          ISSUE_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.merge.outputs.sha }}
+          PR: ${{ needs.merge.outputs.pr }}
+          CONCLUSION: ${{ needs.ci.outputs.conclusion }}
+        run: |
+          set -euo pipefail
+          # One open sync-upstream issue at a time: comment on it if it exists, else open it.
+          gh_issue() {
+            gh label create sync-upstream --repo "$GITHUB_REPOSITORY" --color d93f0b \
+              --description "The automatic upstream sync needs a person" 2>/dev/null || true
+            issue=$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&labels=sync-upstream" --jq '.[0].number // empty')
+            if [ -n "$issue" ]; then
+              gh api "repos/$GITHUB_REPOSITORY/issues/$issue/comments" -f body="$1" > /dev/null
+            else
+              gh api "repos/$GITHUB_REPOSITORY/issues" -f title="Upstream sync needs a person" \
+                -f body="$1" -f 'labels[]=sync-upstream' > /dev/null
+            fi
+          }
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [ "$CONCLUSION" = success ]; then
+            # sha pins the merge to the commit CI passed on.
+            gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR/merge" -f merge_method=merge -f sha="$SHA"
+            exit 0
+          fi
+          export GH_TOKEN="$ISSUE_TOKEN"
+          gh_issue "$(printf 'CI on the upstream sync (#%s, %s) ended %s, so it was not merged.\n\nRun: %s' "$PR" "${SHA:0:12}" "${CONCLUSION:-unknown}" "$run_url")"
+        shell: bash
