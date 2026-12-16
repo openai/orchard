@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -9,9 +10,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cirruslabs/orchard/pkg/resource/v1"
+	v1 "github.com/cirruslabs/orchard/pkg/resource/v1"
 	"github.com/coder/websocket"
+	"github.com/google/uuid"
 )
+
+var errExpectedVMUIDRequired = errors.New("expected VM UID is required")
 
 type VMsService struct {
 	client *Client
@@ -48,6 +52,8 @@ type EventsPageOptions struct {
 }
 
 type ExecSessionOptions struct {
+	// ExpectedUID binds execution to this VM incarnation. Older controllers fail closed.
+	ExpectedUID string
 	Command     string
 	Interactive bool
 	TTY         bool
@@ -156,6 +162,18 @@ func (service *VMsService) Delete(ctx context.Context, name string) error {
 	return nil
 }
 
+// DeleteWithUID deletes only the named VM incarnation. There is no legacy fallback.
+func (service *VMsService) DeleteWithUID(ctx context.Context, name, expectedUID string) error {
+	if expectedUID == "" {
+		return errExpectedVMUIDRequired
+	}
+	if err := uuid.Validate(expectedUID); err != nil {
+		return fmt.Errorf("invalid expected VM UID: %w", err)
+	}
+	return service.client.request(ctx, http.MethodDelete,
+		fmt.Sprintf("vms/%s/uid/%s", url.PathEscape(name), url.PathEscape(expectedUID)), nil, nil, nil)
+}
+
 func (service *VMsService) PortForward(
 	ctx context.Context,
 	name string,
@@ -229,8 +247,14 @@ func (service *VMsService) ExecSession(
 		params["session"] = options.Session
 	}
 
-	return service.client.wsRequestRaw(ctx, fmt.Sprintf("vms/%s/exec", url.PathEscape(name)),
-		params)
+	path := fmt.Sprintf("vms/%s/exec", url.PathEscape(name))
+	if options.ExpectedUID != "" {
+		if err := uuid.Validate(options.ExpectedUID); err != nil {
+			return nil, fmt.Errorf("invalid expected VM UID: %w", err)
+		}
+		path = fmt.Sprintf("vms/%s/uid/%s/exec", url.PathEscape(name), url.PathEscape(options.ExpectedUID))
+	}
+	return service.client.wsRequestRaw(ctx, path, params)
 }
 
 func (service *VMsService) IP(ctx context.Context, name string, waitSeconds uint16) (string, error) {

@@ -66,6 +66,7 @@ func (spec execSessionSpec) equal(other execSessionSpec) bool {
 }
 
 type execSessionKey struct {
+	vmUID     string
 	vmName    string
 	sessionID string
 }

@@ -188,6 +188,16 @@ func (controller *Controller) portForward(
 }
 
 func (controller *Controller) waitForVM(ctx context.Context, name string) (*v1.VM, responder.Responder) {
+	return controller.waitForVMWithUID(ctx, name, "")
+}
+
+// Resolve and compare in the same snapshot. All later routing uses the returned UID,
+// never the name, so deleting/recreating the name cannot redirect this request.
+//
+//nolint:ireturn // Controller API helpers return the shared responder interface.
+func (controller *Controller) waitForVMWithUID(
+	ctx context.Context, name, expectedUID string,
+) (*v1.VM, responder.Responder) {
 	var vm *v1.VM
 	var err error
 
@@ -198,6 +208,9 @@ func (controller *Controller) waitForVM(ctx context.Context, name string) (*v1.V
 				return responder.Error(err)
 			}
 
+			if expectedUID != "" && vm.UID != expectedUID {
+				return responder.JSON(http.StatusPreconditionFailed, NewErrorResponse("VM UID does not match"))
+			}
 			return nil
 		}); lookupResponder != nil {
 			return nil, lookupResponder

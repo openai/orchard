@@ -2,6 +2,7 @@ package tests_test
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"fmt"
 	"net"
@@ -54,12 +55,14 @@ func TestSSHServer(t *testing.T) {
 		return vm.Status == v1.VMStatusRunning
 	}), "failed to wait for the VM to start")
 
-	// Create a service account whose credentials we'll use to connect to the Controller's SSH server
-	require.NoError(t, devClient.ServiceAccounts().Create(context.Background(), &v1.ServiceAccount{
+	// Seed the SSH fixture through the trusted local admin API. Anonymous HTTP
+	// callers cannot issue this unrestricted account under the worker-issuer policy.
+	sshPassword := rand.Text()
+	require.NoError(t, devController.EnsureServiceAccount(&v1.ServiceAccount{
 		Meta: v1.Meta{
 			Name: "ssh-user",
 		},
-		Token: "ssh-password",
+		Token: sshPassword,
 		Roles: []v1.ServiceAccountRole{
 			v1.ServiceAccountRoleComputeWrite,
 		},
@@ -72,7 +75,7 @@ func TestSSHServer(t *testing.T) {
 	sshClientController, err := ssh.Dial("tcp", sshAddress, &ssh.ClientConfig{
 		User: "ssh-user",
 		Auth: []ssh.AuthMethod{
-			ssh.Password("ssh-password"),
+			ssh.Password(sshPassword),
 		},
 		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 			if subtle.ConstantTimeCompare(sshPublicKey.Marshal(), key.Marshal()) != 1 {
