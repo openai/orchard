@@ -9,9 +9,11 @@ import (
 	"go.uber.org/zap"
 )
 
+const uidSharedVMName = "shared"
+
 func TestStaleVMUIDCannotRouteToReplacement(t *testing.T) {
 	worker := &Worker{vmm: vmmanager.New(), logger: zap.NewNop().Sugar()}
-	replacement := &shutdownScriptTestVM{resource: v1.VM{Meta: v1.Meta{Name: "shared"}, UID: "replacement"}}
+	replacement := &shutdownScriptTestVM{resource: v1.VM{Meta: v1.Meta{Name: uidSharedVMName}, UID: "replacement"}}
 	worker.vmm.Put(replacement.OnDiskName(), replacement)
 	// The fake has no IP method: any attempt to resolve/dial it would panic.
 	conn, err := worker.handlePortForwardV2Inner(t.Context(), &v1.PortForwardAction{VMUID: "old", Port: 22})
@@ -21,8 +23,8 @@ func TestStaleVMUIDCannotRouteToReplacement(t *testing.T) {
 
 func TestOldVMDeletionPreservesSameNameReplacement(t *testing.T) {
 	worker := &Worker{vmm: vmmanager.New(), logger: zap.NewNop().Sugar()}
-	oldVM := &shutdownScriptTestVM{resource: v1.VM{Meta: v1.Meta{Name: "shared"}, UID: "old"}}
-	replacement := &shutdownScriptTestVM{resource: v1.VM{Meta: v1.Meta{Name: "shared"}, UID: "replacement"}}
+	oldVM := &shutdownScriptTestVM{resource: v1.VM{Meta: v1.Meta{Name: uidSharedVMName}, UID: "old"}}
+	replacement := &shutdownScriptTestVM{resource: v1.VM{Meta: v1.Meta{Name: uidSharedVMName}, UID: "replacement"}}
 	worker.vmm.Put(oldVM.OnDiskName(), oldVM)
 	worker.vmm.Put(replacement.OnDiskName(), replacement)
 	require.NoError(t, worker.deleteVM(oldVM))

@@ -193,7 +193,11 @@ func (controller *Controller) waitForVM(ctx context.Context, name string) (*v1.V
 
 // Resolve and compare in the same snapshot. All later routing uses the returned UID,
 // never the name, so deleting/recreating the name cannot redirect this request.
-func (controller *Controller) waitForVMWithUID(ctx context.Context, name, expectedUID string) (*v1.VM, responder.Responder) {
+//
+//nolint:ireturn // Controller API helpers return the shared responder interface.
+func (controller *Controller) waitForVMWithUID(
+	ctx context.Context, name, expectedUID string,
+) (*v1.VM, responder.Responder) {
 	var vm *v1.VM
 	var err error
 

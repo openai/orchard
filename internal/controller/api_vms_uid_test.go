@@ -15,10 +15,16 @@ import (
 	"go.uber.org/zap"
 )
 
+const (
+	uidNameParam   = "name"
+	uidOwnedVMName = "own-vm"
+)
+
 // This store replaces the VM at a transaction boundary, like a concurrent
 // delete/create between the caller's observation and its mutation.
 type uidTestStore struct {
 	storepkg.Store
+
 	vm           *v1.VM
 	beforeUpdate func()
 	afterView    func()
@@ -26,6 +32,7 @@ type uidTestStore struct {
 }
 type uidTestTxn struct {
 	storepkg.Transaction
+
 	db *uidTestStore
 }
 
@@ -63,15 +70,17 @@ func (tx *uidTestTxn) DeleteEvents(scope ...string) error {
 }
 
 func uidVM(uid string) *v1.VM {
-	return &v1.VM{Meta: v1.Meta{Name: "vm"}, UID: uid, Status: v1.VMStatusRunning}
+	vm := &v1.VM{UID: uid, Status: v1.VMStatusRunning}
+	vm.Name = "vm"
+	return vm
 }
 
 func uidCall(t *testing.T, uid, query string, handler func(*gin.Context) responder.Responder) int {
 	t.Helper()
 	recorder := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(recorder)
-	ctx.Request = httptest.NewRequest(http.MethodGet, "/?"+query, nil)
-	ctx.Params = gin.Params{{Key: "name", Value: "vm"}, {Key: "uid", Value: uid}}
+	ctx.Request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/?"+query, nil)
+	ctx.Params = gin.Params{{Key: uidNameParam, Value: "vm"}, {Key: "uid", Value: uid}}
 	ctx.Set(ctxServiceAccountKey, &v1.ServiceAccount{Roles: []v1.ServiceAccountRole{v1.ServiceAccountRoleComputeWrite}})
 	handler(ctx).Respond(ctx)
 	ctx.Writer.WriteHeaderNow()
@@ -132,11 +141,15 @@ func TestExecSessionRegistrySeparatesVMIncarnations(t *testing.T) {
 	registry := newExecSessionRegistry()
 	oldKey := execSessionKey{vmName: "vm", vmUID: "old", sessionID: "shared"}
 	newKey := execSessionKey{vmName: "vm", vmUID: "replacement", sessionID: "shared"}
-	oldSession, _, err := registry.getOrCreate(t.Context(), oldKey, func() (*execSession, error) { return newManualExecSessionForTest(oldKey, registry), nil })
+	oldSession, _, err := registry.getOrCreate(t.Context(), oldKey, func() (*execSession, error) {
+		return newManualExecSessionForTest(oldKey, registry), nil
+	})
 	require.NoError(t, err)
 	_, ok := registry.get(newKey)
 	require.False(t, ok)
-	newSession, created, err := registry.getOrCreate(t.Context(), newKey, func() (*execSession, error) { return newManualExecSessionForTest(newKey, registry), nil })
+	newSession, created, err := registry.getOrCreate(t.Context(), newKey, func() (*execSession, error) {
+		return newManualExecSessionForTest(newKey, registry), nil
+	})
 	require.NoError(t, err)
 	require.True(t, created)
 	registry.remove(oldKey, oldSession)
@@ -152,8 +165,8 @@ func TestUIDRoutesRefuseWorkerAccounts(t *testing.T) {
 	for _, handler := range []func(*gin.Context) responder.Responder{controller.execVM, controller.deleteVM} {
 		recorder := httptest.NewRecorder()
 		ctx, _ := gin.CreateTestContext(recorder)
-		ctx.Request = httptest.NewRequest(http.MethodGet, "/?command=id", nil)
-		ctx.Params = gin.Params{{Key: "name", Value: "own-vm"}, {Key: "uid", Value: "old"}}
+		ctx.Request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/?command=id", nil)
+		ctx.Params = gin.Params{{Key: uidNameParam, Value: uidOwnedVMName}, {Key: "uid", Value: "old"}}
 		ctx.Set(ctxServiceAccountKey, workerScopeAccount("worker-a"))
 		handler(ctx).Respond(ctx)
 		ctx.Writer.WriteHeaderNow()

@@ -79,10 +79,15 @@ func TestUIDBoundOperationsFailClosedOnLegacyController(t *testing.T) {
 	require.Error(t, devClient.VMs().DeleteWithUID(t.Context(), "vm", ""))
 	require.Empty(t, paths)
 	require.Error(t, devClient.VMs().DeleteWithUID(t.Context(), "vm", "12345678-1234-4234-8234-123456789abc"))
-	conn, err := devClient.VMs().ExecSession(t.Context(), "vm", ExecSessionOptions{Command: "id", ExpectedUID: "12345678-1234-4234-8234-123456789abc", Session: "shared"})
+	conn, err := devClient.VMs().ExecSession(t.Context(), "vm", ExecSessionOptions{
+		Command: "id", ExpectedUID: "12345678-1234-4234-8234-123456789abc", Session: "shared",
+	})
 	require.Error(t, err)
 	require.Nil(t, conn)
-	require.Equal(t, []string{"/v1/vms/vm/uid/12345678-1234-4234-8234-123456789abc", "/v1/vms/vm/uid/12345678-1234-4234-8234-123456789abc/exec"}, paths)
+	require.Equal(t, []string{
+		"/v1/vms/vm/uid/12345678-1234-4234-8234-123456789abc",
+		"/v1/vms/vm/uid/12345678-1234-4234-8234-123456789abc/exec",
+	}, paths)
 }
 
 func TestUIDBoundOperationsRejectMalformedUIDWithoutRequest(t *testing.T) {
