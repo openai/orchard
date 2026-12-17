@@ -227,7 +227,7 @@ func (client *Client) requestWithHeaders(
 
 	response, err := client.httpClient.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("%w to make a request: %v", ErrFailed, err)
+		return nil, fmt.Errorf("%w to make a request: %w", ErrFailed, err)
 	}
 	defer func() {
 		_ = response.Body.Close()
