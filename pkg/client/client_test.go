@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/cirruslabs/orchard/pkg/client"
 	"github.com/stretchr/testify/require"
@@ -62,4 +63,27 @@ func TestWebSocketCancellation(t *testing.T) {
 	})
 	require.ErrorIs(t, err, context.Canceled)
 	require.NotErrorIs(t, err, client.ErrAPI)
+}
+
+func TestHTTPRequestContextErrors(t *testing.T) {
+	controller, err := client.New(client.WithAddress("http://localhost"))
+	require.NoError(t, err)
+
+	t.Run("canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		_, err := controller.VMs().List(ctx)
+		require.ErrorIs(t, err, client.ErrFailed)
+		require.ErrorIs(t, err, context.Canceled)
+	})
+
+	t.Run("deadline exceeded", func(t *testing.T) {
+		ctx, cancel := context.WithDeadline(t.Context(), time.Unix(0, 0))
+		defer cancel()
+
+		_, err := controller.VMs().List(ctx)
+		require.ErrorIs(t, err, client.ErrFailed)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
 }
