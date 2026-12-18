@@ -19,7 +19,7 @@ func TestWorkerNameAffinitySurvivesRestart(t *testing.T) {
 	require.NoError(t, err)
 
 	var owner v1.Worker
-	owner.Name = "worker-a"
+	owner.Name = "workspace-owner"
 	owner.MachineID = "machine-a"
 	owner.LastSeen = time.Now().Add(-time.Hour)
 	owner.Arch = v1.ArchitectureARM64
@@ -28,7 +28,7 @@ func TestWorkerNameAffinitySurvivesRestart(t *testing.T) {
 	owner.Labels = v1.Labels{v1.LabelWorkerName: owner.Name}
 
 	other := owner
-	other.Name = "worker-b"
+	other.Name = "other-worker"
 	other.MachineID = "machine-b"
 	other.LastSeen = time.Now()
 	other.Labels = v1.Labels{v1.LabelWorkerName: other.Name}
