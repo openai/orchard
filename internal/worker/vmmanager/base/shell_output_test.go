@@ -35,13 +35,15 @@ func (dialer shellTestDialer) DialContext(ctx context.Context, network, _ string
 	return connection, err
 }
 
+type shellScenario struct {
+	name            string
+	stdout, stderr  int
+	exit            uint32
+	oversizedStream string
+}
+
 func TestShellDrainsBothSSHStreams(t *testing.T) {
-	for _, scenario := range []struct {
-		name            string
-		stdout, stderr  int
-		exit            uint32
-		oversizedStream string
-	}{
+	for _, scenario := range []shellScenario{
 		{name: "large stderr", stdout: 1, stderr: 4096},
 		{name: "large stdout", stdout: 4096, stderr: 1},
 		{name: "both streams", stdout: 4096, stderr: 4096},
@@ -63,7 +65,7 @@ func TestShellDrainsBothSSHStreams(t *testing.T) {
 			defer listener.Close()
 			serverResult := make(chan error, 1)
 			go func() {
-				serverResult <- serveShellOutput(listener, config, scenario.stdout, scenario.stderr, scenario.exit, scenario.oversizedStream)
+				serverResult <- serveShellOutput(listener, config, scenario)
 			}()
 			dialer := shellTestDialer{address: listener.Addr().String(), connected: make(chan net.Conn, 1)}
 			var outCount, errCount int
@@ -89,24 +91,7 @@ func TestShellDrainsBothSSHStreams(t *testing.T) {
 				result <- new(base.VM).Shell(ctx, "synthetic", "synthetic", "fixture\n", consume, dialer,
 					func(context.Context) (string, error) { return "192.0.2.1", nil })
 			}()
-			var connection net.Conn
-			select {
-			case connection = <-dialer.connected:
-			case <-ctx.Done():
-				t.Fatal("SSH connection did not start")
-			}
-			defer connection.Close()
-			select {
-			case err = <-result:
-			case <-time.After(2 * time.Second):
-				_ = connection.Close()
-				select {
-				case <-result:
-				case <-time.After(time.Second):
-					t.Fatal("Shell did not release closed connection")
-				}
-				t.Fatal("SSH script stalled while stderr was waiting for stdout to close")
-			}
+			err = waitForShell(t, ctx, dialer.connected, result)
 			if scenario.oversizedStream != "" {
 				require.ErrorIs(t, err, base.ErrVMFailed)
 				require.ErrorContains(t, err, "token too long")
@@ -135,7 +120,7 @@ func TestShellDrainsBothSSHStreams(t *testing.T) {
 	}
 }
 
-func serveShellOutput(listener net.Listener, config *ssh.ServerConfig, stdout, stderr int, exit uint32, oversizedStream string) error {
+func serveShellOutput(listener net.Listener, config *ssh.ServerConfig, scenario shellScenario) error {
 	connection, err := listener.Accept()
 	if err != nil {
 		return err
@@ -171,25 +156,7 @@ func serveShellOutput(listener net.Listener, config *ssh.ServerConfig, stdout, s
 		if string(input) != "fixture\n" {
 			return errors.New("unexpected synthetic script")
 		}
-		if oversizedStream != "" {
-			var writer io.Writer = channel
-			if oversizedStream == "stderr" {
-				writer = channel.Stderr()
-			}
-			// Above Scanner's default maximum token size (64 KiB).
-			_, err := io.WriteString(writer, strings.Repeat("x", 70*1024)+"\n")
-			if err != nil {
-				return err
-			}
-		}
-		stderrText := strings.Repeat("stderr:"+strings.Repeat("x", 1016)+"\n", stderr)
-		if _, err := io.WriteString(channel.Stderr(), stderrText); err != nil {
-			return err
-		}
-		if _, err := io.WriteString(channel, strings.Repeat("stdout:"+strings.Repeat("y", 1016)+"\n", stdout)); err != nil {
-			return err
-		}
-		if _, err := channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{exit})); err != nil {
+		if err := writeShellOutput(channel, scenario); err != nil {
 			return err
 		}
 		if err := channel.Close(); err != nil {
@@ -201,4 +168,55 @@ func serveShellOutput(listener net.Listener, config *ssh.ServerConfig, stdout, s
 		return nil
 	}
 	return io.ErrUnexpectedEOF
+}
+
+func waitForShell(t *testing.T, ctx context.Context, connected <-chan net.Conn, result <-chan error) error {
+	t.Helper()
+	var connection net.Conn
+	select {
+	case connection = <-connected:
+	case <-ctx.Done():
+		t.Fatal("SSH connection did not start")
+	}
+	defer connection.Close()
+	select {
+	case err := <-result:
+		return err
+	case <-time.After(2 * time.Second):
+		_ = connection.Close()
+		select {
+		case <-result:
+		case <-time.After(time.Second):
+			t.Fatal("Shell did not release closed connection")
+		}
+		t.Fatal("SSH script stalled while stderr was waiting for stdout to close")
+	}
+	return nil
+}
+
+func writeShellOutput(channel ssh.Channel, scenario shellScenario) error {
+	if scenario.oversizedStream != "" {
+		var writer io.Writer = channel
+		if scenario.oversizedStream == "stderr" {
+			writer = channel.Stderr()
+		}
+		// Above Scanner's default maximum token size (64 KiB).
+		_, err := io.WriteString(writer, strings.Repeat("x", 70*1024)+"\n")
+		if err != nil {
+			return err
+		}
+	}
+	stderrText := strings.Repeat("stderr:"+strings.Repeat("x", 1016)+"\n", scenario.stderr)
+	if _, err := io.WriteString(channel.Stderr(), stderrText); err != nil {
+		return err
+	}
+	stdoutText := strings.Repeat("stdout:"+strings.Repeat("y", 1016)+"\n", scenario.stdout)
+	if _, err := io.WriteString(channel, stdoutText); err != nil {
+		return err
+	}
+	status := ssh.Marshal(struct{ Status uint32 }{scenario.exit})
+	if _, err := channel.SendRequest("exit-status", false, status); err != nil {
+		return err
+	}
+	return nil
 }
