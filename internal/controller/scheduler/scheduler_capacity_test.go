@@ -219,3 +219,59 @@ func TestHealthCheckSkipsUnscheduledReplacement(t *testing.T) {
 		return nil
 	}))
 }
+
+func TestHealthCheckReleasesMissingWorkerReservation(t *testing.T) {
+	logger := zap.NewNop().Sugar()
+	store, err := badger.NewBadgerStore(t.TempDir(), true, logger)
+	require.NoError(t, err)
+
+	var vm v1.VM
+	vm.Name = "orphan"
+	vm.UID = "orphan-uid"
+	vm.Worker = "missing-worker"
+	vm.Status = v1.VMStatusRunning
+	vm.RestartPolicy = v1.RestartPolicyNever
+	vm.Resources = v1.Resources{v1.ResourceTartVMs: 1}
+	vm.Conditions = []v1.Condition{
+		{Type: v1.ConditionTypeScheduled, State: v1.ConditionStateTrue},
+		{Type: v1.ConditionTypeRunning, State: v1.ConditionStateTrue},
+	}
+
+	require.NoError(t, store.Update(func(txn storepkg.Transaction) error {
+		if err := txn.SetVM(vm); err != nil {
+			return err
+		}
+		vm.Name = "retry"
+		vm.UID = "retry-uid"
+		vm.RestartPolicy = v1.RestartPolicyOnFailure
+
+		return txn.SetVM(vm)
+	}))
+
+	scheduler, err := NewScheduler(store, notifier.NewNotifier(logger), time.Minute, logger)
+	require.NoError(t, err)
+
+	// Discover the missing worker, then allow the restart policy to run.
+	for range 2 {
+		_, err = scheduler.healthCheckingLoopIteration()
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, store.View(func(txn storepkg.Transaction) error {
+		failed, err := txn.GetVM("orphan")
+		require.NoError(t, err)
+		require.Equal(t, v1.VMStatusFailed, failed.Status)
+		require.False(t, failed.IsScheduled())
+		require.True(t, v1.ConditionIsFalse(failed.Conditions, v1.ConditionTypeRunning))
+
+		retry, err := txn.GetVM("retry")
+		require.NoError(t, err)
+		require.Equal(t, v1.VMStatusPending, retry.Status)
+		require.False(t, retry.IsScheduled())
+
+		_, workers := ProcessVMs([]v1.VM{*failed, *retry})
+		require.Empty(t, workers)
+
+		return nil
+	}))
+}

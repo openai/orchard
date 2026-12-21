@@ -565,6 +565,12 @@ func (scheduler *Scheduler) healthCheckVM(txn storepkg.Transaction, vm v1.VM) er
 			vm.StatusMessage = "VM is assigned to a worker that " +
 				"doesn't exist anymore"
 
+			// A missing worker will keep taking this branch. Release the
+			// reservation now unless a later health check must restart the VM.
+			if vm.RestartPolicy != v1.RestartPolicyOnFailure {
+				clearTerminalConditions(&vm)
+			}
+
 			return txn.SetVM(vm)
 		}
 
@@ -591,18 +597,7 @@ func (scheduler *Scheduler) healthCheckVM(txn storepkg.Transaction, vm v1.VM) er
 	}
 
 	if vm.TerminalState() {
-		// VM has entered a terminal state,
-		// de-schedule it to free up resources
-		v1.ConditionsSet(&vm.Conditions, v1.Condition{
-			Type:  v1.ConditionTypeScheduled,
-			State: v1.ConditionStateFalse,
-		})
-
-		// Also correct the conditions for the worker
-		v1.ConditionsSet(&vm.Conditions, v1.Condition{
-			Type:  v1.ConditionTypeRunning,
-			State: v1.ConditionStateFalse,
-		})
+		clearTerminalConditions(&vm)
 
 		return txn.SetVM(vm)
 	}
@@ -631,4 +626,15 @@ func (scheduler *Scheduler) healthCheckVM(txn storepkg.Transaction, vm v1.VM) er
 	}
 
 	return nil
+}
+
+func clearTerminalConditions(vm *v1.VM) {
+	v1.ConditionsSet(&vm.Conditions, v1.Condition{
+		Type:  v1.ConditionTypeScheduled,
+		State: v1.ConditionStateFalse,
+	})
+	v1.ConditionsSet(&vm.Conditions, v1.Condition{
+		Type:  v1.ConditionTypeRunning,
+		State: v1.ConditionStateFalse,
+	})
 }
