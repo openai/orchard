@@ -304,6 +304,9 @@ NextVM:
 					return ErrVMSchedulingSkipped
 				}
 
+				// Status updates can arrive after the snapshot without changing Generation.
+				// Check and schedule the VM read in this transaction.
+				unscheduledVM := *currentUnscheduledVM
 				if unscheduledVM.IsScheduled() {
 					// Unscheduled VM is not unscheduled anymore,
 					// so there's nothing to do
