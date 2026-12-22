@@ -13,7 +13,6 @@ require (
 	github.com/deckarep/golang-set/v2 v2.9.0
 	github.com/dgraph-io/badger/v3 v3.2103.5
 	github.com/dustin/go-humanize v1.1.0
-	github.com/gin-contrib/zap v1.1.11
 	github.com/gin-gonic/gin v1.12.0
 	github.com/go-openapi/runtime v0.33.5
 	github.com/gofrs/flock v0.13.2

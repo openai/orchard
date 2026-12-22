@@ -14,7 +14,6 @@ import (
 	v1pkg "github.com/cirruslabs/orchard/pkg/resource/v1"
 	"github.com/cirruslabs/orchard/rpc"
 	"github.com/deckarep/golang-set/v2"
-	ginzap "github.com/gin-contrib/zap"
 	"github.com/gin-gonic/gin"
 	"github.com/go-openapi/runtime/middleware"
 	"github.com/samber/lo"
@@ -43,8 +42,8 @@ func (controller *Controller) initAPI() *gin.Engine {
 	}
 
 	group.Use(
-		ginzap.Ginzap(controller.logger.Desugar(), "", true),
-		ginzap.RecoveryWithZap(controller.logger.Desugar(), true),
+		accessLog(controller.logger.Desugar()),
+		recoveryWithZap(controller.logger.Desugar()),
 		// Expose metrics
 		otelgin.Middleware(""),
 	)
