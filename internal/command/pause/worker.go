@@ -40,6 +40,8 @@ func runPauseWorker(cmd *cobra.Command, args []string) error {
 
 	if !worker.SchedulingPaused {
 		worker.SchedulingPaused = true
+		// Only the worker itself reports that it's alive
+		worker.LastSeen = time.Time{}
 
 		_, err = client.Workers().Update(cmd.Context(), *worker)
 		if err != nil {

@@ -107,9 +107,9 @@ func (controller *Controller) updateWorker(ctx *gin.Context) responder.Responder
 		}
 
 		// A LastSeen that differs from the stored one is a heartbeat: record when
-		// it arrived by this controller's clock. Clients that write back the worker
-		// they've read, such as "orchard pause worker", don't change LastSeen and
-		// must not make an offline worker look online.
+		// it arrived by this controller's clock. Other clients should omit LastSeen,
+		// like "orchard pause worker" does: writing back the value they've read is only
+		// recognized as long as no heartbeat has arrived in between.
 		if !userWorker.LastSeen.IsZero() && !userWorker.LastSeen.Equal(dbWorker.LastSeen) {
 			dbWorker.LastSeen = time.Now()
 		}
