@@ -48,6 +48,7 @@ func TestWorkerUpdateUsesPathIdentity(t *testing.T) {
 			request := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/workers/target", bytes.NewReader(body))
 			request.Header.Set("Content-Type", "application/json")
 			response := httptest.NewRecorder()
+			before := time.Now()
 			engine.ServeHTTP(response, request)
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 			var updated v1.Worker
@@ -59,7 +60,7 @@ func TestWorkerUpdateUsesPathIdentity(t *testing.T) {
 				actual, err := txn.GetWorker(workerTargetFixture)
 				require.NoError(t, err)
 				require.True(t, actual.SchedulingPaused)
-				require.Equal(t, lastSeen, actual.LastSeen)
+				require.WithinRange(t, actual.LastSeen, before, time.Now())
 				require.Equal(t, target.CreatedAt, actual.CreatedAt)
 				unrelated, err := txn.GetWorker(workerOtherFixture)
 				require.NoError(t, err)

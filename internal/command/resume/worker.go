@@ -1,6 +1,8 @@
 package resume
 
 import (
+	"time"
+
 	"github.com/cirruslabs/orchard/pkg/client"
 	"github.com/spf13/cobra"
 )
@@ -31,6 +33,8 @@ func runResumeWorker(cmd *cobra.Command, args []string) error {
 
 	if worker.SchedulingPaused {
 		worker.SchedulingPaused = false
+		// Only the worker itself reports that it's alive
+		worker.LastSeen = time.Time{}
 
 		_, err = client.Workers().Update(cmd.Context(), *worker)
 		if err != nil {

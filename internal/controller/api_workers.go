@@ -38,10 +38,10 @@ func (controller *Controller) createWorker(ctx *gin.Context) responder.Responder
 		worker.Runtime = v1.RuntimeTart
 	}
 
+	// LastSeen is compared with this controller's clock, see v1.Worker.Offline(),
+	// so record when the registration arrived instead of what the worker's clock says
 	currentTime := time.Now()
-	if worker.LastSeen.IsZero() {
-		worker.LastSeen = currentTime
-	}
+	worker.LastSeen = currentTime
 	worker.CreatedAt = currentTime
 	worker.SchedulingPaused = worker.SchedulingPaused || controller.workersStartPaused
 
@@ -106,8 +106,12 @@ func (controller *Controller) updateWorker(ctx *gin.Context) responder.Responder
 			return responder.Error(err)
 		}
 
-		if !userWorker.LastSeen.IsZero() {
-			dbWorker.LastSeen = userWorker.LastSeen
+		// A LastSeen that differs from the stored one is a heartbeat: record when
+		// it arrived by this controller's clock. Other clients should omit LastSeen,
+		// like "orchard pause worker" does: writing back the value they've read is only
+		// recognized as long as no heartbeat has arrived in between.
+		if !userWorker.LastSeen.IsZero() && !userWorker.LastSeen.Equal(dbWorker.LastSeen) {
+			dbWorker.LastSeen = time.Now()
 		}
 		dbWorker.SchedulingPaused = userWorker.SchedulingPaused
 

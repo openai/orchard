@@ -3,8 +3,11 @@ package v1
 import "time"
 
 type Worker struct {
-	// LastSeen is set by the Worker and is used by the Controller
-	// to track unhealthy Workers.
+	// LastSeen is the time at which the Controller last heard from the Worker,
+	// by the Controller's clock. It is used to track unhealthy Workers.
+	//
+	// The Worker sends its own time here as a heartbeat, but the Controller
+	// only uses it to tell a heartbeat from an update that leaves LastSeen as is.
 	LastSeen time.Time `json:"last_seen,omitempty"`
 
 	MachineID string `json:"machine_id,omitempty"`
