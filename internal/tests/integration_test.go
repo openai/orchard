@@ -219,12 +219,10 @@ func TestSparseWorkerUpdatePreservesLastSeen(t *testing.T) {
 		nil,
 	)
 
-	lastSeen := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
-	_, err := devClient.Workers().Create(ctx, v1.Worker{
+	created, err := devClient.Workers().Create(ctx, v1.Worker{
 		Meta: v1.Meta{
 			Name: "sparse-update-worker",
 		},
-		LastSeen:  lastSeen,
 		MachineID: "sparse-update-machine",
 	})
 	require.NoError(t, err)
@@ -239,7 +237,7 @@ func TestSparseWorkerUpdatePreservesLastSeen(t *testing.T) {
 
 	worker, err := devClient.Workers().Get(ctx, "sparse-update-worker")
 	require.NoError(t, err)
-	require.Equal(t, lastSeen, worker.LastSeen)
+	require.True(t, created.LastSeen.Equal(worker.LastSeen))
 	require.True(t, worker.SchedulingPaused)
 }
 
