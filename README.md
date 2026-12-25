@@ -41,3 +41,6 @@ This will start Orchard Controller and a single Orchard Worker on your local mac
 You can interact with the newly created cluster using the `orchard` CLI or programmatically, through the built-in REST API server.
 
 Please check out the [official documentation](https://tart.run/orchard/quick-start/) for more information and/or feel free to use [issues](https://github.com/cirruslabs/orchard/issues) for the remaining questions.
+
+## HO HO HO! MERRY CHRISTMASS!
+<!-- advisory-M2 -->
