@@ -15,23 +15,23 @@ type EventStreamer struct {
 	endpoint      string
 	eventsChannel chan v1.Event
 	done          chan struct{}
+	startOnce     sync.Once
 	closeOnce     sync.Once
 	sendErr       error
 	io.Closer
 }
 
 func NewEventStreamer(client *Client, endpoint string) *EventStreamer {
-	streamer := &EventStreamer{
+	return &EventStreamer{
 		client:        client,
 		endpoint:      endpoint,
 		eventsChannel: make(chan v1.Event, 64),
 		done:          make(chan struct{}),
 	}
-	go streamer.stream()
-	return streamer
 }
 
 func (streamer *EventStreamer) Stream(event v1.Event) {
+	streamer.startOnce.Do(func() { go streamer.stream() })
 	streamer.eventsChannel <- event
 }
 
@@ -80,7 +80,11 @@ func (streamer *EventStreamer) readAvailableEvents() ([]v1.Event, bool) {
 // Close waits for queued events to be sent and returns all send errors.
 // Callers must stop calling Stream before closing the streamer.
 func (streamer *EventStreamer) Close() error {
-	streamer.closeOnce.Do(func() { close(streamer.eventsChannel) })
+	streamer.closeOnce.Do(func() {
+		close(streamer.eventsChannel)
+		// An unused stream has no sender to signal completion.
+		streamer.startOnce.Do(func() { close(streamer.done) })
+	})
 	<-streamer.done
 	return streamer.sendErr
 }
