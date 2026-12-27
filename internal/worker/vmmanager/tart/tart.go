@@ -331,7 +331,12 @@ func (vm *VM) run(ctx context.Context, eventStreamer *client.EventStreamer) {
 	if resource.StartupScript != nil {
 		vm.SetStatusMessage("VM started, running startup script...")
 
-		go vm.RunScript(vm.ctx, resource.Username, resource.Password, resource.StartupScript,
+		// The script must not outlive this run, otherwise it might
+		// report an error for a VM that was suspended or restarted
+		scriptCtx, scriptCtxCancel := context.WithCancel(ctx)
+		defer scriptCtxCancel()
+
+		go vm.RunScript(scriptCtx, resource.Username, resource.Password, resource.StartupScript,
 			eventStreamer, vm.dialer, vm.IP)
 	} else {
 		vm.SetStatusMessage("VM started")
