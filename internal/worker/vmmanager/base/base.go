@@ -336,6 +336,13 @@ func (vm *VM) RunScript(
 		err = vm.Shell(ctx, sshUser, sshPassword, scriptBuilder.String(), consumeLine, dialer, getIP)
 	}
 	if err != nil {
-		vm.SetErr(fmt.Errorf("%w: failed to run startup script: %v", ErrVMFailed, err))
+		select {
+		case <-ctx.Done():
+			// Do not return an error because it's the user's intent to stop or suspend this VM
+		default:
+			if !vm.ConditionsSet().ContainsAny(v1.ConditionTypeSuspending, v1.ConditionTypeStopping) {
+				vm.SetErr(fmt.Errorf("%w: failed to run startup script: %v", ErrVMFailed, err))
+			}
+		}
 	}
 }
