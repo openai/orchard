@@ -161,6 +161,10 @@ func (controller *Controller) deleteWorker(ctx *gin.Context) responder.Responder
 	name := ctx.Param("name")
 
 	return controller.storeUpdate(func(txn storepkg.Transaction) responder.Responder {
+		if _, err := txn.GetWorker(name); err != nil {
+			return responder.Error(err)
+		}
+
 		if err := txn.DeleteWorker(name); err != nil {
 			return responder.Error(err)
 		}
