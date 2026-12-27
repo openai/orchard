@@ -221,7 +221,7 @@ func (controller *Controller) fetchServiceAccount(name string, token string) (*v
 func (controller *Controller) authenticateMiddleware(c *gin.Context) {
 	// Retrieve presented credentials (if any)
 	user, password, ok := c.Request.BasicAuth()
-	if !ok {
+	if !ok || controller.insecureAuthDisabled {
 		c.Next()
 
 		return
@@ -234,6 +234,8 @@ func (controller *Controller) authenticateMiddleware(c *gin.Context) {
 		} else {
 			responder.Error(err).Respond(c)
 		}
+
+		c.Abort()
 
 		return
 	}
