@@ -59,6 +59,8 @@ func runSetClusterSettings(cmd *cobra.Command, args []string) error {
 	}
 
 	if cmd.Flag(hostDirPoliciesFlag).Changed {
+		clusterSettings.HostDirPolicies = nil
+
 		for _, hostDirPolicyRaw := range hostDirPoliciesRaw {
 			hostDirPolicy, err := v1.NewHostDirPolicyFromString(hostDirPolicyRaw)
 			if err != nil {
