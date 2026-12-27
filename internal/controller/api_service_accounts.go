@@ -163,6 +163,10 @@ func (controller *Controller) deleteServiceAccount(ctx *gin.Context) responder.R
 	name := ctx.Param("name")
 
 	return controller.storeUpdate(func(txn storepkg.Transaction) responder.Responder {
+		if _, err := txn.GetServiceAccount(name); err != nil {
+			return responder.Error(err)
+		}
+
 		if err := txn.DeleteServiceAccount(name); err != nil {
 			return responder.Error(err)
 		}
