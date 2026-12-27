@@ -133,7 +133,7 @@ func runSSHVM(cmd *cobra.Command, args []string) error {
 	go func() {
 		for {
 			select {
-			case <-time.After(time.Second * time.Duration(wait)):
+			case <-time.After(time.Second):
 				// Proceed with adjusting the remote terminal size
 			case <-cmd.Context().Done():
 				return
