@@ -255,6 +255,11 @@ func (server *SSHServer) handleDirectTCPIP(ctx context.Context, newChannel ssh.N
 		server.logger.Warnf("failed to request port-forwarding from the worker %s: %v",
 			vm.Worker, err)
 
+		if err := newChannel.Reject(ssh.ConnectionFailed, "failed to request port-forwarding from the worker"); err != nil {
+			server.logger.Warnf("failed to reject the new channel due to unavailable worker %q: %v",
+				vm.Worker, err)
+		}
+
 		return
 	}
 
