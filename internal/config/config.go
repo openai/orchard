@@ -10,6 +10,10 @@ type Config struct {
 }
 
 func (config *Config) SetContext(name string, context Context) {
+	if config.Contexts == nil {
+		config.Contexts = make(map[string]Context)
+	}
+
 	config.Contexts[name] = context
 
 	if config.DefaultContext == "" {
