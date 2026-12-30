@@ -2,9 +2,17 @@
 
 package config
 
-import "github.com/gofrs/flock"
+import (
+	"github.com/cirruslabs/orchard/internal/orchardhome"
+	"github.com/gofrs/flock"
+)
 
 func (handle *Handle) Lock() (func(), error) {
+	// Make sure that the directory for the lock and configuration files exists
+	if _, err := orchardhome.Path(); err != nil {
+		return nil, err
+	}
+
 	lock := flock.New(handle.configPath)
 
 	if err := lock.Lock(); err != nil {
