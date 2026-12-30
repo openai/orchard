@@ -17,7 +17,7 @@ type Handle struct {
 }
 
 func NewHandle() (*Handle, error) {
-	orchardHomeDir, err := orchardhome.Path()
+	orchardHomeDir, err := orchardhome.Lookup()
 	if err != nil {
 		return nil, err
 	}
@@ -87,6 +87,16 @@ func (handle *Handle) CreateContext(name string, context Context, force bool) er
 }
 
 func (handle *Handle) DefaultContext() (Context, error) {
+	// When the controller is chosen through the environment, there's no need
+	// to save a default context, and the home directory might be read-only
+	_, urlFromEnv := os.LookupEnv(OrchardURL)
+
+	if urlFromEnv {
+		if _, err := os.Stat(handle.configPath); errors.Is(err, os.ErrNotExist) {
+			return applyEnvironment(Context{}), nil
+		}
+	}
+
 	unlock, err := handle.Lock()
 	if err != nil {
 		return Context{}, err
@@ -104,25 +114,31 @@ func (handle *Handle) DefaultContext() (Context, error) {
 			URL: fmt.Sprintf("http://127.0.0.1:%d", netconstants.DefaultControllerPort),
 		}
 
-		config.SetContext("default", defaultContext)
+		if !urlFromEnv {
+			config.SetContext("default", defaultContext)
 
-		if err := handle.SetConfig(config); err != nil {
-			return Context{}, err
+			if err := handle.SetConfig(config); err != nil {
+				return Context{}, err
+			}
 		}
 	}
 
-	// Environment variable overrides
+	return applyEnvironment(defaultContext), nil
+}
+
+// applyEnvironment overrides the context's fields with environment variables.
+func applyEnvironment(context Context) Context {
 	if url, ok := os.LookupEnv(OrchardURL); ok {
-		defaultContext.URL = url
+		context.URL = url
 	}
 	if serviceAccountName, ok := os.LookupEnv(OrchardServiceAccountName); ok {
-		defaultContext.ServiceAccountName = serviceAccountName
+		context.ServiceAccountName = serviceAccountName
 	}
 	if serviceAccountToken, ok := os.LookupEnv(OrchardServiceAccountToken); ok {
-		defaultContext.ServiceAccountToken = serviceAccountToken
+		context.ServiceAccountToken = serviceAccountToken
 	}
 
-	return defaultContext, nil
+	return context
 }
 
 func (handle *Handle) SetDefaultContext(name string) error {
