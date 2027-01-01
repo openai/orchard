@@ -52,11 +52,13 @@ func ParseLogsOrder(raw string) (LogsOrder, error) {
 }
 
 type LogsOptions struct {
+	// Limit is the maximum number of events to retrieve. Zero means no limit.
 	Limit int
 	Order LogsOrder
 }
 
 type EventsPageOptions struct {
+	// Limit is the maximum number of events to retrieve. Zero means no limit.
 	Limit  int
 	Order  LogsOrder
 	Cursor string
@@ -282,6 +284,10 @@ func (service *VMsService) Logs(ctx context.Context, name string) (lines []strin
 }
 
 func (service *VMsService) LogsWithOptions(ctx context.Context, name string, options LogsOptions) (lines []string, err error) {
+	if options.Limit < 0 {
+		return nil, fmt.Errorf("invalid limit %d: expected a non-negative integer", options.Limit)
+	}
+
 	var events []v1.Event
 	params := map[string]string{}
 	if options.Limit > 0 {
@@ -311,6 +317,10 @@ func (service *VMsService) EventsPage(
 	name string,
 	options EventsPageOptions,
 ) (events []v1.Event, nextCursor string, err error) {
+	if options.Limit < 0 {
+		return nil, "", fmt.Errorf("invalid limit %d: expected a non-negative integer", options.Limit)
+	}
+
 	params := map[string]string{}
 	if options.Limit > 0 {
 		params["limit"] = strconv.Itoa(options.Limit)
