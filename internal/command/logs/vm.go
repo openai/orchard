@@ -23,6 +23,10 @@ func newLogsVMCommand() *cobra.Command {
 }
 
 func runLogsVM(cmd *cobra.Command, args []string) error {
+	if logTail < 0 {
+		return fmt.Errorf("invalid --tail %d: expected a non-negative integer", logTail)
+	}
+
 	name := args[0]
 
 	apiClient, err := client.New()
